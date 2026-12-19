@@ -22,6 +22,7 @@ import tempfile
 import time
 
 from ._capsule import NAME_RE, Capsule
+from ._git import commit
 from ._manifest import is_url
 from ._process import CommandError, run
 
@@ -116,7 +117,7 @@ def _in_format(text: str, /) -> str:
     return shlex.quote(text).replace("{", "{{{{").replace("}", "}}}}")
 
 
-def call_format(*, options: tuple[str, ...], stream_paths: list[str]) -> str:
+def call_format(*, options: tuple[str, ...], stream_paths: list[str], annex: bool = False) -> str:
     """
     Write the call format that runs a command in an image through the streaming launcher.
 
@@ -126,6 +127,9 @@ def call_format(*, options: tuple[str, ...], stream_paths: list[str]) -> str:
         The options to give ``apptainer exec``.
     stream_paths : list[str]
         The paths of the capsule whose content the launcher streams, relative to the capsule.
+    annex : bool, default=False
+        Whether the command reads annexed files itself, for which the launcher gives it the
+        capsule's git directory and a git configuration of its own.
 
     Returns
     -------
@@ -135,6 +139,7 @@ def call_format(*, options: tuple[str, ...], stream_paths: list[str]) -> str:
 
     """
     words = ["generic-stamped-capsule", "stream", "--image", "{img}"]
+    words += ["--annex"] if annex else []
     words += [f"--path={_in_format(path)}" for path in stream_paths]
     words += [f"--option={_in_format(option)}" for option in options]
     # `datalad run` fills `{outputs}` with what each run declares, also when it reruns a record. The
@@ -196,12 +201,32 @@ def _registered_sha256(*, capsule: Capsule, path: str) -> str | None:
     return match["sha256"] if match else None
 
 
+def _set_extra_inputs(*, capsule: Capsule, name: str, paths: tuple[str, ...]) -> None:
+    # `datalad containers-add --update` does not change them, so the configuration is edited as it does.
+    setting = f"datalad.containers.{name}.extra-input"
+    read = run(command=["git", "config", "-f", ".datalad/config", "--get-all", setting], cwd=capsule.path, check=False)
+    # datalad-container fills the paths as it does the call format.
+    wanted = [path.replace("{", "{{").replace("}", "}}") for path in paths]
+    if read.stdout.splitlines() == wanted:
+        return
+    run(command=["git", "config", "-f", ".datalad/config", "--unset-all", setting], cwd=capsule.path, check=False)
+    for path in wanted:
+        run(command=["git", "config", "-f", ".datalad/config", "--add", setting, path], cwd=capsule.path)
+    commit(
+        root=capsule.path,
+        paths=[".datalad/config"],
+        message=f"[DATALAD] Configure what the containerized environment '{name}' fetches",
+    )
+
+
 def ensure_container(
     *,
     capsule: Capsule,
     container: Container,
     stream_paths: list[str],
     base: pathlib.Path | None = None,
+    annex: bool = False,
+    fetch: tuple[str, ...] = (),
 ) -> RegisteredContainer:
     """
     Make a capsule hold an operation's image, registered to run through the streaming launcher.
@@ -220,6 +245,12 @@ def ensure_container(
         The paths of the capsule whose content the launcher streams, relative to the capsule.
     base : pathlib.Path or None, default=None
         The directory a relative image path is taken from, if not the current one.
+    annex : bool, default=False
+        Whether the command reads annexed files itself (see ``call_format``).
+    fetch : tuple[str, ...], default=()
+        Files of the capsule whose whole content a command needs on disk, relative to the capsule.
+        They are registered as the container's extra inputs, which DataLad downloads before a run
+        even when the run's own inputs are left remote, and which the run record lists.
 
     Returns
     -------
@@ -235,7 +266,7 @@ def ensure_container(
     sif = _obtain(container=container, base=base)
     sha256 = _sha256(sif)
     path = Capsule.image_path(container.name)
-    wanted_format = call_format(options=container.options, stream_paths=stream_paths)
+    wanted_format = call_format(options=container.options, stream_paths=stream_paths, annex=annex)
     is_registered = bool(_configured(capsule=capsule, name=container.name, setting="image"))
 
     try:
@@ -268,6 +299,7 @@ def ensure_container(
                 ],
                 cwd=capsule.path,
             )
+        _set_extra_inputs(capsule=capsule, name=container.name, paths=fetch)
         key = run(command=["git", "annex", "lookupkey", "--", path], cwd=capsule.path).stdout.strip()
         if is_url(container.image):
             # The file was downloaded from this URL, so git-annex can download it again.

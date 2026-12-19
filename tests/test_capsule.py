@@ -140,3 +140,29 @@ def test_a_capsule_can_start_in_a_worktree_of_an_orphan_branch(tmp_path: pathlib
     assert git(main, "log", "--format=%s", "v1").splitlines() == ["Start the capsule"]
     assert git(main, "log", "--format=%s", "main").splitlines() == ["Start main"]
     assert generic_stamped_capsule.open_capsule(worktree) == capsule
+
+
+def test_what_a_consumer_adds_is_merged_into_the_description() -> None:
+    provenance = _provenance()
+    extra = {
+        "Name": "DANDI Validations: dandi validate of Dandiset 000006",
+        "GeneratedBy": [{"Name": "dandi validate", "Version": "bec91fa"}],
+        "SourceDatasets": [{"URL": "https://dandiarchive.org/dandiset/000006/draft"}],
+        "DandiValidations": {"dandiset_id": "000006"},
+    }
+
+    description = generic_stamped_capsule.build_dataset_description(provenance=provenance, extra=extra)
+
+    assert description["Name"] == "DANDI Validations: dandi validate of Dandiset 000006"
+    assert [entry["Name"] for entry in description["GeneratedBy"]] == [
+        "checksums",
+        "generic-stamped-capsule",
+        "dandi validate",
+    ]
+    assert description["SourceDatasets"] == [
+        {"URL": "https://example.org/files.urls.jsonl"},
+        {"URL": "https://dandiarchive.org/dandiset/000006/draft"},
+    ]
+    assert description["DandiValidations"] == {"dandiset_id": "000006"}
+    assert description["StampedCapsule"] == provenance
+    assert list(description)[-1] == "StampedCapsule"

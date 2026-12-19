@@ -13,6 +13,11 @@ the container. The command therefore finds the capsule where it is on the host, 
 relative paths, and reads a source like any directory of files. Nothing is downloaded into the
 capsule, and the image needs neither git-annex nor DataLad.
 
+With ``--annex`` and no ``--path``, nothing is mounted. The command then reads the annexed files
+itself, with git-annex and datalad-fuse's adapter in its image, as ``dandi validate
+--missing-file-content=stream`` does. The launcher gives it the capsule's git directory and a git
+configuration of its own for that.
+
 The rest of the capsule is bound as it is, writable, which is where the command writes its results.
 ``datalad run`` fills ``{outputs}`` with the directories that the run declares, which the launcher
 makes before the command starts.
@@ -33,7 +38,7 @@ import time
 import types
 
 from ._git import repository_root
-from ._process import tool_environment
+from ._process import run, tool_environment
 
 __all__ = [
     "APPTAINER_OPTIONS_VARIABLE",
@@ -117,8 +122,33 @@ def _mounted(root: pathlib.Path, /) -> collections.abc.Iterator[pathlib.Path]:
         _unmount(mount_point=mount_point, daemon=daemon)
 
 
-def _run_relaying_signals(command: list[str], /) -> int:
-    process = subprocess.Popen(command)
+def _annex_access(root: pathlib.Path, /) -> tuple[list[str], dict[str, str]]:
+    # A capsule on a branch is a worktree, whose git directory is in the clone it is a worktree of.
+    common = pathlib.Path(
+        run(command=["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root).stdout.strip(),
+    )
+    binds = [] if root in common.parents else ["--bind", f"{common}:{common}"]
+    # Apptainer binds the host's home directory, and with it the host's git configuration (signing
+    # programs, hooks, ...), which the image cannot use. git gets a configuration of its own
+    # there: the host's identity, and nothing else of the host's.
+    settings = {}
+    for name in ("user.name", "user.email"):
+        value = run(command=["git", "config", "--get", name], cwd=root, check=False).stdout.strip()
+        if value:
+            settings[name] = value
+    # git-annex would ask the capsule's git remotes whether they hold an annex. They hold none:
+    # the content is at its URLs.
+    for remote in run(command=["git", "remote"], cwd=root).stdout.split():
+        settings[f"remote.{remote}.annex-ignore"] = "true"
+    environment = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": str(len(settings))}
+    for index, (name, value) in enumerate(settings.items()):
+        environment |= {f"GIT_CONFIG_KEY_{index}": name, f"GIT_CONFIG_VALUE_{index}": value}
+    # Apptainer passes what is named this way into the container, whatever --cleanenv removes.
+    return binds, {f"APPTAINERENV_{name}": value for name, value in environment.items()}
+
+
+def _run_relaying_signals(*, command: list[str], environment: dict[str, str]) -> int:
+    process = subprocess.Popen(command, env={**os.environ, **environment})
 
     def _relay(signal_number: int, _frame: types.FrameType | None) -> None:
         """Pass a signal on to the command, so that it ends before its mount does."""
@@ -142,6 +172,7 @@ def stream(
     options: list[str],
     command: list[str],
     outputs: list[str] | None = None,
+    annex: bool = False,
 ) -> int:
     """
     Run a command in an image, with the content of the streamed paths fetched as it is read.
@@ -160,6 +191,11 @@ def stream(
     outputs : list[str] or None, default=None
         The directories that the command writes into, relative to the working directory, which
         are made if they do not exist.
+    annex : bool, default=False
+        Whether the command reads annexed files itself, with git-annex and datalad-fuse's adapter
+        in the image. It is then given the capsule's git directory, also when the capsule is a
+        worktree, and a git configuration of its own: the host's identity, and the capsule's git
+        remotes marked as holding no annex.
 
     Returns
     -------
@@ -186,16 +222,20 @@ def stream(
     streamed = [path for path in paths if (root / path).is_dir()]
     machine_options = shlex.split(os.environ.get(APPTAINER_OPTIONS_VARIABLE, ""))
     binds = ["--bind", f"{root}:{root}"]
+    environment: dict[str, str] = {}
+    if annex:
+        annex_binds, environment = _annex_access(root)
+        binds += annex_binds
 
     with contextlib.ExitStack() as stack:
         if streamed:
             mount_point = stack.enter_context(_mounted(root))
             for path in streamed:
                 binds += ["--bind", f"{mount_point / path}:{root / path}:ro"]
-        else:
-            _log.info("None of %s exists in %s, so nothing is streamed.", paths, root)
+        elif paths:
+            _log.info("None of %s exists in %s, so nothing is mounted.", paths, root)
         return _run_relaying_signals(
-            [
+            command=[
                 "apptainer",
                 "exec",
                 *options,
@@ -206,4 +246,5 @@ def stream(
                 str(image),
                 *command,
             ],
+            environment=environment,
         )

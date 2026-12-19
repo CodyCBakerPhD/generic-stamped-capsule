@@ -26,14 +26,16 @@ A capsule keeps the specification of its latest run as ``code/capsule.toml``.
 import dataclasses
 import pathlib
 import tomllib
+import typing
 
-from ._capsule import CODE, DERIVATIVES, NAME_RE, Capsule
+from ._capsule import CODE, DERIVATIVES, FRAMEWORK_DESCRIPTION_KEYS, NAME_RE, Capsule
 from ._container import Container, ContainerError
 from ._records import RecordError, parse_record
 from ._source import Source, SourceError
 
 __all__ = [
     "SPEC_FILE_NAME",
+    "STREAM_MODES",
     "Operation",
     "Spec",
     "SpecError",
@@ -45,7 +47,12 @@ SPEC_FILE_NAME = "capsule.toml"
 _CAPSULE_KEYS = {"name", "description"}
 _SOURCE_KEYS = {"name", "manifest", "format", "unsupported", "url", "version", "files"}
 _CONTAINER_KEYS = {"name", "image", "options"}
-_RUN_KEYS = {"command", "code", "inputs", "outputs", "timeout"}
+_RUN_KEYS = {"command", "code", "inputs", "outputs", "timeout", "stream", "fetch"}
+_TABLES = {"capsule", "sources", "container", "run", "dataset_description"}
+_LISTS_OF_TABLES = ("GeneratedBy", "SourceDatasets")
+
+StreamMode = typing.Literal["mount", "adapter"]
+STREAM_MODES: tuple[StreamMode, ...] = typing.get_args(StreamMode)
 
 
 class SpecError(ValueError):
@@ -73,6 +80,15 @@ class Operation:
         made before a run.
     time_limit_minutes : float
         Stop the run after this many minutes (0 for no limit).
+    stream : {"mount", "adapter"}
+        Who streams the content of the sources. With ``mount``, the host mounts the capsule with
+        datalad-fuse, so the command reads plain files and the image needs nothing. With
+        ``adapter``, the command reads the annexed files itself, with datalad-fuse's adapter, so the
+        image needs git-annex and datalad-fuse, and nothing is mounted.
+    fetch : tuple[str, ...]
+        Files of the capsule whose whole content the command needs on disk, relative to the
+        capsule, which DataLad downloads before each run. A file that a tool only looks for, such
+        as a Dandiset's ``dandiset.yaml``, is one.
 
     """
 
@@ -81,6 +97,8 @@ class Operation:
     inputs: tuple[str, ...] | None = None
     outputs: tuple[str, ...] = (DERIVATIVES,)
     time_limit_minutes: float = 0
+    stream: StreamMode = "mount"
+    fetch: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -104,6 +122,10 @@ class Spec:
         The directory of the specification, which relative manifests, images and code are taken from.
     text : str or None
         The specification as it was written, which the capsule keeps.
+    dataset_description : dict
+        What the consumer adds to the capsule's ``dataset_description.json``, such as provenance
+        of its own under a key of its own. Its ``GeneratedBy`` and ``SourceDatasets`` are added to
+        the framework's.
 
     """
 
@@ -114,6 +136,7 @@ class Spec:
     operation: Operation
     directory: pathlib.Path | None = None
     text: str | None = None
+    dataset_description: dict = dataclasses.field(default_factory=dict)
 
     @property
     def code_paths(self) -> list[str]:
@@ -202,7 +225,36 @@ def _operation(table: dict, /) -> Operation:
         message = "[run] timeout must be a number of minutes, 0 for no limit."
         raise SpecError(message)
     inputs = _capsule_paths(value=table["inputs"], where="[run] inputs") if "inputs" in table else None
-    return Operation(command=command, code=code, inputs=inputs, outputs=outputs, time_limit_minutes=timeout)
+    stream = table.get("stream", "mount")
+    if stream not in STREAM_MODES:
+        message = f"[run] stream must be one of {', '.join(STREAM_MODES)}, not {stream!r}."
+        raise SpecError(message)
+    return Operation(
+        command=command,
+        code=code,
+        inputs=inputs,
+        outputs=outputs,
+        time_limit_minutes=timeout,
+        stream=stream,
+        fetch=_capsule_paths(value=table.get("fetch", []), where="[run] fetch"),
+    )
+
+
+def _dataset_description(document: dict, /) -> dict:
+    table = document.get("dataset_description", {})
+    if not isinstance(table, dict):
+        message = "[dataset_description] must be a table."
+        raise SpecError(message)
+    reserved = sorted(set(table) & FRAMEWORK_DESCRIPTION_KEYS)
+    if reserved:
+        message = f"[dataset_description] cannot set what the framework writes: {', '.join(reserved)}."
+        raise SpecError(message)
+    for key in _LISTS_OF_TABLES:
+        value = table.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+            message = f"[dataset_description] {key} must be a list of tables, which are added to the framework's."
+            raise SpecError(message)
+    return table
 
 
 def _sources(document: dict, /) -> list[Source]:
@@ -282,7 +334,7 @@ def parse_spec(*, text: str, directory: pathlib.Path | None = None) -> Spec:
     except tomllib.TOMLDecodeError as error:
         message = f"The specification is not TOML: {error}"
         raise SpecError(message) from error
-    unknown = sorted(set(document) - {"capsule", "sources", "container", "run"})
+    unknown = sorted(set(document) - _TABLES)
     if unknown:
         message = f"The specification has unknown tables: {', '.join(unknown)}."
         raise SpecError(message)
@@ -305,6 +357,7 @@ def parse_spec(*, text: str, directory: pathlib.Path | None = None) -> Spec:
         operation=_operation(run_table),
         directory=directory,
         text=text,
+        dataset_description=_dataset_description(document),
     )
 
 

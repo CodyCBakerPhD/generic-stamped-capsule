@@ -43,6 +43,7 @@ __all__ = [
     "DATASET_DESCRIPTION",
     "DERIVATIVES",
     "ENVIRONMENTS",
+    "FRAMEWORK_DESCRIPTION_KEYS",
     "LOGS",
     "NAME_RE",
     "PROVENANCE_KEY",
@@ -70,6 +71,8 @@ DATASET_DESCRIPTION = "dataset_description.json"
 SUBMITTED_MARKER_PREFIX = "submitted_date-"
 PROVENANCE_KEY = "StampedCapsule"
 BIDS_VERSION = "1.10.1"
+# What of a capsule's dataset_description.json is the framework's to write.
+FRAMEWORK_DESCRIPTION_KEYS = frozenset({"BIDSVersion", "DatasetType", PROVENANCE_KEY})
 CODEBASE_URL = "https://github.com/CodyCBakerPhD/generic-stamped-capsule"
 _DISTRIBUTION = "generic-stamped-capsule"
 
@@ -366,7 +369,7 @@ def read_provenance(capsule_directory: pathlib.Path, /) -> dict:
     return provenance
 
 
-def build_dataset_description(*, provenance: dict) -> dict:
+def build_dataset_description(*, provenance: dict, extra: dict | None = None) -> dict:
     """
     Describe a capsule as a BIDS study dataset of its latest run.
 
@@ -377,6 +380,9 @@ def build_dataset_description(*, provenance: dict) -> dict:
     ----------
     provenance : dict
         The provenance of the run (see ``execute``), which is kept whole under ``StampedCapsule``.
+    extra : dict or None, default=None
+        What the consumer adds (see ``Spec.dataset_description``). Its ``GeneratedBy`` and
+        ``SourceDatasets`` are added to the framework's, and its other keys are set as they are.
 
     Returns
     -------
@@ -394,7 +400,7 @@ def build_dataset_description(*, provenance: dict) -> dict:
         "Name": _DISTRIBUTION,
         "Description": (
             "Forms the capsule, mints its sources from their URLs, and runs the operation in its image over them, "
-            "streamed through a datalad-fuse mount, with `datalad containers-run` and duct."
+            "streamed through datalad-fuse, with `datalad containers-run` and duct."
         ),
         "Version": provenance["framework_version"],
         "CodeURL": CODEBASE_URL,
@@ -414,8 +420,10 @@ def build_dataset_description(*, provenance: dict) -> dict:
         "DatasetType": "study",
         "GeneratedBy": [operation, framework],
         "SourceDatasets": source_datasets,
-        PROVENANCE_KEY: provenance,
     }
-    if not source_datasets:
+    for key, value in (extra or {}).items():
+        description[key] = [*description[key], *value] if key in {"GeneratedBy", "SourceDatasets"} else value
+    if not description["SourceDatasets"]:
         del description["SourceDatasets"]
+    description[PROVENANCE_KEY] = provenance
     return description

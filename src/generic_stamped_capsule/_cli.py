@@ -13,6 +13,7 @@ from ._execute import execute
 from ._formats import FORMATS, ManifestError
 from ._git import commit
 from ._manifest import ManifestNotFoundError
+from ._memory import MemoryCapError
 from ._mint import UNSUPPORTED_POLICIES, MintError, mint
 from ._process import CommandError
 from ._records import RecordError
@@ -63,6 +64,14 @@ def _add_execute_command(commands: "argparse._SubParsersAction[argparse.Argument
         help="Hold the capsule on this branch of the repository that contains it, as a worktree at its directory.",
     )
     parser.add_argument("--claim", dest="claim_only", action="store_true", help="Only form and claim.")
+    parser.add_argument(
+        "--reserve",
+        dest="memory_reserve_gib",
+        type=float,
+        default=0,
+        metavar="GIB",
+        help="Cap the run's memory at the machine's less this many GiB, so that running out fails the run.",
+    )
     _add_persistent_argument(parser)
     parser.set_defaults(handler=_execute)
 
@@ -117,6 +126,11 @@ def _add_recorded_commands(commands: "argparse._SubParsersAction[argparse.Argume
         help="Run a command in an image over streamed paths. This is what the run record of an operation runs.",
     )
     stream_parser.add_argument("--image", type=pathlib.Path, required=True, help="The SIF image.")
+    stream_parser.add_argument(
+        "--annex",
+        action="store_true",
+        help="The command reads annexed files itself: give it the capsule's git directory and configuration.",
+    )
     stream_parser.add_argument("--path", dest="paths", action="append", default=[], help="A path to stream.")
     stream_parser.add_argument("--option", dest="options", action="append", default=[], help="For `apptainer exec`.")
     stream_parser.add_argument("--outputs", nargs="*", default=[], help="Directories to make for the command.")
@@ -162,6 +176,7 @@ def _execute(arguments: argparse.Namespace, /) -> int:
         branch=arguments.branch,
         claim_only=arguments.claim_only,
         private=arguments.private,
+        memory_reserve_gib=arguments.memory_reserve_gib,
     )
     print(f"{result.capsule.path}: {result.outcome}")
     return result.exit_code
@@ -236,6 +251,7 @@ def _stream(arguments: argparse.Namespace, /) -> int:
         options=arguments.options,
         command=arguments.arguments,
         outputs=arguments.outputs,
+        annex=arguments.annex,
     )
 
 
@@ -264,6 +280,7 @@ def main(argv: list[str] | None = None, /) -> int:
         ContainerError,
         ManifestError,
         ManifestNotFoundError,
+        MemoryCapError,
         MintError,
         RecordError,
         SourceError,

@@ -34,6 +34,7 @@ import time
 import types
 
 from ._capsule import LOGS, Capsule
+from ._memory import GIB, MemoryUsage, memory_cap
 from ._process import remove_tree, run, tool_environment
 from ._stream import FUSE_LOG_VARIABLE
 
@@ -69,6 +70,8 @@ class RunResult:
         When the run started.
     finished_at : datetime.datetime
         When the run finished.
+    memory : MemoryUsage or None
+        What the run used of the memory it was capped at, when it was capped.
 
     """
 
@@ -76,6 +79,7 @@ class RunResult:
     stopped: bool
     started_at: datetime.datetime
     finished_at: datetime.datetime
+    memory: MemoryUsage | None = None
 
 
 class _StopRequestedError(Exception):
@@ -212,6 +216,7 @@ def run_operation(
     outputs: list[str],
     message: str,
     time_limit_minutes: float = 0,
+    memory_limit_bytes: int | None = None,
 ) -> RunResult:
     """
     Run a command in a registered image, over streamed inputs, and record it.
@@ -240,6 +245,10 @@ def run_operation(
         What the run is, for its commit and for duct's record.
     time_limit_minutes : float, default=0
         Stop the run after this many minutes (0 for no limit).
+    memory_limit_bytes : int or None, default=None
+        Cap the memory of the run at this much, without swap, in a cgroup (see ``memory_cap``). A
+        run that needs more is stopped by the kernel and ends as a failed run, with its logs,
+        rather than taking the machine down with it, which would leave the capsule stalled.
 
     Returns
     -------
@@ -253,15 +262,18 @@ def run_operation(
 
     started_at = datetime.datetime.now(tz=datetime.UTC)
     started = time.time()
-    with (capsule.path / _RUN_LOG).open("w") as log_file:
+    duct_command = _duct_command(
+        container_name=container_name,
+        command=command,
+        inputs=inputs,
+        outputs=outputs,
+        message=message,
+    )
+    with contextlib.ExitStack() as stack:
+        cap = stack.enter_context(memory_cap(memory_limit_bytes)) if memory_limit_bytes else None
+        log_file = stack.enter_context((capsule.path / _RUN_LOG).open("w"))
         process = subprocess.Popen(
-            _duct_command(
-                container_name=container_name,
-                command=command,
-                inputs=inputs,
-                outputs=outputs,
-                message=message,
-            ),
+            cap.command(duct_command) if cap else duct_command,
             cwd=capsule.path,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -282,9 +294,21 @@ def run_operation(
         relay.join(timeout=30)
         if stopped:
             log_file.write("=== The run was stopped (time limit reached or cancelled) ===\n")
+        memory = cap.usage() if cap else None
+        if memory and memory["oom_kills"] and memory_limit_bytes:
+            log_file.write(
+                f"=== The run needed more than the {memory_limit_bytes / GIB:.1f} GiB of memory it may hold, "
+                f"so the kernel stopped {memory['oom_kills']} of its processes ===\n",
+            )
     finished_at = datetime.datetime.now(tz=datetime.UTC)
 
     if exit_code != 0:
         _discard_outputs(capsule=capsule, outputs=outputs)
         _keep_failed_run_record(capsule=capsule, started=started)
-    return RunResult(exit_code=exit_code, stopped=stopped, started_at=started_at, finished_at=finished_at)
+    return RunResult(
+        exit_code=exit_code,
+        stopped=stopped,
+        started_at=started_at,
+        finished_at=finished_at,
+        memory=memory,
+    )

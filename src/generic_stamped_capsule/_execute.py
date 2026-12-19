@@ -11,6 +11,9 @@ Take a capsule through one run of its specification: form, claim, mint, run and 
 4. **Run.** The operation runs in its image over the sources (see ``_run``).
 5. **Record.** The run's logs are committed, whatever its outcome, and pushed.
 
+``claim_run`` does the first two and ``complete_run`` the rest, so that a consumer can act on a
+capsule's commits in between, such as pinning it in another branch. ``execute`` does both.
+
 Every step that can fail after the claim is recorded as a failed run, with its reason in
 ``logs/error.txt``, rather than leaving the capsule stalled.
 """
@@ -40,6 +43,7 @@ from ._capsule import (
 )
 from ._container import ContainerError, RegisteredContainer, ensure_container
 from ._git import checkout_branch, commit, ensure_annex, push, push_annex
+from ._memory import memory_limit_bytes
 from ._mint import MintError
 from ._process import CommandError, remove_tree
 from ._run import run_operation
@@ -48,7 +52,10 @@ from ._spec import SPEC_FILE_NAME, Spec, SpecError
 from ._versions import backend_environment, host_versions
 
 __all__ = [
+    "Claim",
     "ExecuteResult",
+    "claim_run",
+    "complete_run",
     "execute",
     "run_identity",
 ]
@@ -57,6 +64,36 @@ _log = logging.getLogger(__name__)
 
 _RUN_RECORD = f"{LOGS}/run.json"
 _ERROR_RECORD = f"{LOGS}/error.txt"
+
+
+@dataclasses.dataclass(frozen=True)
+class Claim:
+    """
+    Hold a run that was formed and claimed, and has yet to be completed.
+
+    Attributes
+    ----------
+    capsule : Capsule
+        The capsule, whose branch holds the claim as its latest commit.
+    spec : Spec
+        The specification.
+    plans : tuple[SourcePlan, ...]
+        The manifest of each of its sources, read and checked.
+    provenance : dict
+        The provenance of the run, as the capsule's ``dataset_description.json`` holds it.
+    push_to : str or None
+        The remote that the claim was pushed to, which the run is pushed to when it is recorded.
+    memory_limit_bytes : int or None
+        The most memory the run may hold, when it is capped.
+
+    """
+
+    capsule: Capsule
+    spec: Spec
+    plans: tuple[SourcePlan, ...]
+    provenance: dict
+    push_to: str | None = None
+    memory_limit_bytes: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -120,6 +157,8 @@ def run_identity(*, spec: Spec, plans: list[SourcePlan]) -> str:
         "command": spec.operation.command,
         "inputs": spec.inputs,
         "outputs": list(spec.operation.outputs),
+        "stream": spec.operation.stream,
+        "fetch": list(spec.operation.fetch),
         "code": {
             destination: hashlib.sha256(source.read_bytes()).hexdigest()
             for destination, source in _code_files(spec).items()
@@ -142,6 +181,11 @@ def _claim_identifier() -> str:
 def _write_json(*, path: pathlib.Path, content: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(content, indent=2) + "\n")
+
+
+def _write_description(*, capsule: Capsule, spec: Spec, provenance: dict) -> None:
+    description = build_dataset_description(provenance=provenance, extra=spec.dataset_description)
+    _write_json(path=capsule.path / DATASET_DESCRIPTION, content=description)
 
 
 def _form(*, capsule: Capsule, spec: Spec, plans: list[SourcePlan], identity: str, now: datetime.datetime) -> dict:
@@ -184,10 +228,12 @@ def _form(*, capsule: Capsule, spec: Spec, plans: list[SourcePlan], identity: st
             "code": spec.code_paths,
             "inputs": spec.inputs,
             "outputs": list(spec.operation.outputs),
+            "stream": spec.operation.stream,
+            "fetch": list(spec.operation.fetch),
             "time_limit_minutes": spec.operation.time_limit_minutes,
         },
     }
-    _write_json(path=capsule.path / DATASET_DESCRIPTION, content=build_dataset_description(provenance=provenance))
+    _write_description(capsule=capsule, spec=spec, provenance=provenance)
     return provenance
 
 
@@ -198,19 +244,19 @@ def _publish(*, capsule: Capsule, remote: str | None) -> None:
     push_annex(root=capsule.path, remote=remote)
 
 
-def execute(
+def claim_run(
     *,
     spec: Spec,
     path: pathlib.Path,
     force: bool = False,
     push_to: str | None = None,
     branch: str | None = None,
-    claim_only: bool = False,
     private: bool = True,
+    memory_reserve_gib: float = 0,
     now: datetime.datetime | None = None,
-) -> ExecuteResult:
+) -> Claim | None:
     """
-    Run a specification in its capsule, and record the run.
+    Form the next run of a specification in its capsule, and claim it.
 
     Parameters
     ----------
@@ -228,19 +274,22 @@ def execute(
         at the path as a worktree, fetched from ``push_to`` when only the remote has it, and
         started without history when it does not exist yet. Without it, a path that is not a
         repository becomes one of its own.
-    claim_only : bool, default=False
-        Whether to only form and claim the capsule, without running it.
     private : bool, default=True
         Whether to keep this clone out of the git-annex branch, as an ephemeral job's clone is.
+    memory_reserve_gib : float, default=0
+        Cap the run's memory at the machine's less this many GiB (0 for no cap). A machine that
+        cannot cap it raises ``MemoryCapError`` here, before anything is claimed.
     now : datetime.datetime or None, default=None
         When the run is formed, if not now.
 
     Returns
     -------
-    ExecuteResult
-        What was done, and the exit code to end with.
+    Claim or None
+        The claim, to give ``complete_run``, or ``None`` when the capsule's latest run already
+        succeeded on the same inputs.
 
     """
+    limit_bytes = memory_limit_bytes(memory_reserve_gib)
     if branch is not None:
         checkout_branch(path=path, branch=branch, remote=push_to)
     if (path / ".git").exists():
@@ -255,22 +304,44 @@ def execute(
         and read_provenance(capsule.path).get("identity") == identity
     ):
         _log.info("%s already ran on these inputs. Nothing to do (use --force to run again).", spec.name)
-        return ExecuteResult(capsule=capsule, outcome="up-to-date", exit_code=0)
+        return None
 
     now = now if now is not None else datetime.datetime.now(tz=datetime.UTC)
     provenance = _form(capsule=capsule, spec=spec, plans=plans, identity=identity, now=now)
     commit(root=capsule.path, paths=["."], message=f"Submit {spec.name}")
     _publish(capsule=capsule, remote=push_to)
-    if claim_only:
-        _log.info("%s: claimed, not run.", spec.name)
-        return ExecuteResult(capsule=capsule, outcome="claimed", exit_code=0)
+    return Claim(
+        capsule=capsule,
+        spec=spec,
+        plans=tuple(plans),
+        provenance=provenance,
+        push_to=push_to,
+        memory_limit_bytes=limit_bytes,
+    )
 
+
+def complete_run(claim: Claim, /) -> ExecuteResult:
+    """
+    Mint the sources of a claimed run, run its operation, and record it.
+
+    Parameters
+    ----------
+    claim : Claim
+        The claim (see ``claim_run``).
+
+    Returns
+    -------
+    ExecuteResult
+        The capsule's status after the run, and the exit code to end with.
+
+    """
+    capsule, spec = claim.capsule, claim.spec
     record: dict = {"host": host_versions(), "backend": backend_environment()}
     registered: RegisteredContainer | None = None
     exit_code = 1
     capsule.logs_directory.mkdir(exist_ok=True)
     try:
-        for plan in plans:
+        for plan in claim.plans:
             if needs_minting(capsule=capsule, plan=plan):
                 _log.info("Minting %s (%d files).", plan.path, len(plan.manifest.records))
                 mint_source(
@@ -278,11 +349,14 @@ def execute(
                     plan=plan,
                     log_path=capsule.logs_directory / f"source-{plan.source.name}.log",
                 )
+        mounted = spec.operation.stream == "mount"
         registered = ensure_container(
             capsule=capsule,
             container=spec.container,
-            stream_paths=[SOURCEDATA],
+            stream_paths=[SOURCEDATA] if mounted else [],
             base=spec.directory,
+            annex=not mounted,
+            fetch=spec.operation.fetch,
         )
         result = run_operation(
             capsule=capsule,
@@ -292,6 +366,7 @@ def execute(
             outputs=list(spec.operation.outputs),
             message=f"{spec.name}: {spec.description}" if spec.description else spec.name,
             time_limit_minutes=spec.operation.time_limit_minutes,
+            memory_limit_bytes=claim.memory_limit_bytes,
         )
     except (MintError, ContainerError, CommandError) as error:
         (capsule.path / _ERROR_RECORD).write_text(f"{type(error).__name__}: {error}\n")
@@ -305,15 +380,80 @@ def execute(
             "started_at": result.started_at.replace(microsecond=0).isoformat(),
             "finished_at": result.finished_at.replace(microsecond=0).isoformat(),
         }
+        if result.memory is not None:
+            record["memory"] = result.memory
     if registered is not None:
         record["image"] = {"key": registered.key, "sha256": registered.sha256}
-        provenance["container"] |= {"key": registered.key, "sha256": registered.sha256}
-        _write_json(path=capsule.path / DATASET_DESCRIPTION, content=build_dataset_description(provenance=provenance))
+        provenance = {**claim.provenance}
+        provenance["container"] = {**provenance["container"], "key": registered.key, "sha256": registered.sha256}
+        _write_description(capsule=capsule, spec=spec, provenance=provenance)
     _write_json(path=capsule.path / _RUN_RECORD, content=record)
 
     status = capsule_status(capsule.path)
     commit(root=capsule.path, paths=[LOGS, DATASET_DESCRIPTION], message=f"Record {spec.name} ({status})")
-    _publish(capsule=capsule, remote=push_to)
+    _publish(capsule=capsule, remote=claim.push_to)
     _log.info("%s: %s (exit code %d)", spec.name, status, exit_code)
     final_exit_code = 0 if status == "successful" else exit_code or 1
     return ExecuteResult(capsule=capsule, outcome=status, exit_code=final_exit_code)
+
+
+def execute(
+    *,
+    spec: Spec,
+    path: pathlib.Path,
+    force: bool = False,
+    push_to: str | None = None,
+    branch: str | None = None,
+    claim_only: bool = False,
+    private: bool = True,
+    memory_reserve_gib: float = 0,
+    now: datetime.datetime | None = None,
+) -> ExecuteResult:
+    """
+    Run a specification in its capsule, and record the run.
+
+    Parameters
+    ----------
+    spec : Spec
+        The specification.
+    path : pathlib.Path
+        The capsule's directory, which becomes a capsule if it is not one yet.
+    force : bool, default=False
+        Whether to run even if the capsule's latest run succeeded on the same inputs.
+    push_to : str or None, default=None
+        The remote to push the capsule's branch and its git-annex branch to, when the run is
+        claimed and when it is recorded.
+    branch : str or None, default=None
+        A branch of the repository that contains the path, to hold the capsule (see ``claim_run``).
+    claim_only : bool, default=False
+        Whether to only form and claim the capsule, without running it.
+    private : bool, default=True
+        Whether to keep this clone out of the git-annex branch, as an ephemeral job's clone is.
+    memory_reserve_gib : float, default=0
+        Cap the run's memory at the machine's less this many GiB (0 for no cap). The cap needs
+        cgroup v2 and ``sudo`` without a password, as a GitHub-hosted runner has.
+    now : datetime.datetime or None, default=None
+        When the run is formed, if not now.
+
+    Returns
+    -------
+    ExecuteResult
+        What was done, and the exit code to end with.
+
+    """
+    claim = claim_run(
+        spec=spec,
+        path=path,
+        force=force,
+        push_to=push_to,
+        branch=branch,
+        private=private,
+        memory_reserve_gib=0 if claim_only else memory_reserve_gib,
+        now=now,
+    )
+    if claim is None:
+        return ExecuteResult(capsule=Capsule(path=path.resolve()), outcome="up-to-date", exit_code=0)
+    if claim_only:
+        _log.info("%s: claimed, not run.", spec.name)
+        return ExecuteResult(capsule=claim.capsule, outcome="claimed", exit_code=0)
+    return complete_run(claim)

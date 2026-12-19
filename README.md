@@ -38,6 +38,29 @@ Two things follow from mounting on the host rather than streaming in the image.
 - **The command needs no streaming option.**
   The released `dandi validate`, which cannot stream, validates a Dandiset this way.
 
+### Or the command streams by itself
+
+A command that reads annexed files with datalad-fuse's adapter, as `dandi validate --missing-file-content=stream` does, needs no mount.
+With `stream = "adapter"`, nothing is mounted.
+The launcher instead gives the command what git-annex needs in the image: the capsule's git directory, also when the capsule is a worktree, and a git configuration of its own.
+The image then needs git-annex and datalad-fuse.
+
+A file that such a command must find on disk, such as the `dandiset.yaml` that marks a Dandiset's root, is named in `fetch`.
+DataLad downloads it before each run, and leaves the rest remote.
+
+The two were measured on Dandiset 000006, 53 NWB files, with dandi-cli 0.82.0+28.gbec91fa4 and 8 jobs.
+
+| | `mount` | `adapter` |
+| --- | --- | --- |
+| The image needs | nothing | git-annex and datalad-fuse |
+| The command needs | nothing | to read annexed files itself |
+| Wall time | 270 s | 32 s |
+| Results | those of the downloaded files | those of the tool's own streaming |
+
+Every read through the mount is served by one Python process, which is where the time goes: 8 jobs were no faster than 1.
+The last row is not a detail.
+For the one file that was also downloaded and validated, the mount gave the same 12 results, and `dandi validate --missing-file-content=stream` gave 18, with other pynwb errors.
+
 ## Quick start
 
 Besides Python, the host needs Apptainer and FUSE, which [`scripts/setup_host.sh`](scripts/setup_host.sh) installs on Ubuntu.
@@ -105,6 +128,9 @@ Running it again does nothing, since the capsule already ran on the same inputs.
 | `[run] inputs` | What the run records as its inputs. Every source and every file of `code` when not given. |
 | `[run] outputs` | The directories the command writes into. `["derivatives"]` when not given. Each is emptied and made before a run. |
 | `[run] timeout` | Stop the run after this many minutes. |
+| `[run] stream` | Who streams the sources: `mount` (the default) or `adapter`. |
+| `[run] fetch` | Files of the capsule that the command needs whole on disk, which DataLad downloads before a run. |
+| `[dataset_description]` | What the consumer adds to the capsule's `dataset_description.json`, such as provenance under a key of its own. Its `GeneratedBy` and `SourceDatasets` are added to the framework's. |
 
 The command runs in the capsule's directory, so it names what it reads and writes relative to it.
 
@@ -169,6 +195,8 @@ generic-stamped-capsule stream --image code/envs/alpine/image --path=sourcedata 
     --outputs {outputs} -- sh -c '...'
 ```
 
+With `stream = "adapter"`, the second has `--annex` in place of `--path=sourcedata`.
+
 `mint` and `stream` are the two halves of the framework that a clone needs to reproduce a run.
 The rest (forming, claiming, recording, pushing) only happens the first time.
 
@@ -188,6 +216,8 @@ Without `--assume-ready inputs` the rerun still works, having downloaded what it
 The setup action installs Apptainer, FUSE and this package on a runner.
 `--branch` holds the capsule on a branch of the repository itself, fetched when it exists and started without history when it does not.
 `--push` pushes it when the run is claimed and again when it is recorded, with the `git-annex` branch that holds every URL.
+`--reserve 2` caps the run's memory at the runner's less 2 GiB, in a cgroup without swap.
+A run that needs more is then stopped by the kernel and recorded as failed, rather than taking the runner down with it, which would leave the capsule stalled.
 
 ```yaml
 jobs:
@@ -222,6 +252,7 @@ generic-stamped-capsule run --capsule capsule --container alpine \
 ```
 
 Every step is a function too: `create_capsule`, `add_source`, `ensure_container`, `run_operation`, `execute`.
+`execute` is `claim_run` followed by `complete_run`, for a consumer that acts on the capsule's commits in between, as DANDI Validations pins each capsule in `main` once it is claimed and again once it is recorded.
 
 Options of `apptainer exec` that belong to a machine rather than to an operation go in `GENERIC_STAMPED_CAPSULE_APPTAINER_OPTIONS`, which no run record holds (e.g. `--userns` where Apptainer cannot use its setuid starter).
 
@@ -229,7 +260,7 @@ Options of `apptainer exec` that belong to a machine rather than to an operation
 
 | Codebase | Today | With this framework |
 | --- | --- | --- |
-| **dandi-validations** | Renders `submit.sh`, `run.sh` and `run_steps.py` (about 630 lines) into every capsule. The run mints the Dandiset inside the image, which therefore carries DataLad, git-annex and datalad-fuse. One run record covers both the minting and the validation. | [`examples/dandi-validate`](examples/dandi-validate): a short specification and the two `dandi validate` calls. Minting and validating are separate records. It keeps what is its own: one repository per Dandiset with a submodule per capsule, the version code of its image, and the dispatch of every Dandiset. |
+| **dandi-validations** | Renders `submit.sh`, `run.sh` and `run_steps.py` (about 630 lines) into every capsule. The run mints the Dandiset inside the image. One run record covers both the minting and the validation. | [`examples/dandi-validate`](examples/dandi-validate): a short specification and the two `dandi validate` calls. Minting and validating are separate records. It keeps what is its own: one repository per Dandiset with a submodule per capsule, the version code of its image, and the dispatch of every Dandiset. |
 | **dandi-cache-utils** | Records `datalad containers-run` with Docker, but reads archive bytes with remfile and s3fs inside the operation, so no run record names them. | A first-in-chain cache's archive listing becomes a manifest, which pins what was read. Its batch engine and record store stay its own. |
 | **dandi-compute-core** | No DataLad. Reads a local mirror of the bucket through bind paths, on SLURM, and uploads capsules to a Dandiset. Two submission templates of 212 and 117 lines hold 8 and 6 lines of operation. | A content ID becomes a one-record manifest, and the mirror and its bind paths go away. Its SLURM array dispatch, its requeue handling and its upload to a Dandiset stay its own. |
 | **bids-dandisets/scripts** | Plain git from a cron job, with no run records and no record of the inputs. | The conversion and the validation each become a specification over a `dandi` source. |
@@ -255,8 +286,7 @@ The framework itself is the one thing a capsule names without holding: its run r
 - **Docker.** Only Apptainer runs the image, though it runs Docker images.
 - **Dispatch over many inputs.** One capsule is one run. Which Dandisets or assets get a capsule, and when, stays with each consumer.
 - **A capsule among others.** `--branch` holds a capsule on a branch. Pinning it as a submodule of `main`, as DANDI Validations does, stays with the consumer.
-- **A memory cap.** DANDI Validations caps a run's memory in a cgroup, which is not carried over.
-- **Speed.** Reading through the mount was not compared with streaming in the process, as the patched `dandi validate` does.
+- **A fast mount.** The mount is several times slower than a tool's own streaming (see the measurement above), which is datalad-fuse's to improve.
 
 ## Development
 

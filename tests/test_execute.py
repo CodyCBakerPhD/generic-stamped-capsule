@@ -23,6 +23,7 @@ def _write_spec(
     image: pathlib.Path | str,
     command: str = CHECKSUMS,
     extra: str = "",
+    options: list[str] | None = None,
 ) -> generic_stamped_capsule.Spec:
     directory.mkdir(parents=True, exist_ok=True)
     # One file has no digest, so both kinds of key are streamed.
@@ -43,6 +44,7 @@ manifest = "files.urls.jsonl"
 [container]
 name = "alpine"
 image = "{image}"
+options = {json.dumps(options or ["--cleanenv"])}
 
 [run]
 command = {json.dumps(command)}
@@ -328,3 +330,152 @@ def test_a_pushed_capsule_reruns_in_a_fresh_clone(
     assert git(clone, "log", "-1", "--format=%s").startswith("[DATALAD RUNCMD] checksums")
     assert git(clone, "status", "--porcelain") == ""
     assert git(clone, "annex", "find", "--in=here").splitlines() == ["code/envs/alpine/image"]
+
+
+def test_a_claimed_run_is_completed_in_a_second_step(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    spec = _write_spec(directory=tmp_path / "operation", file_server=file_server, image=image)
+
+    claim = generic_stamped_capsule.claim_run(spec=spec, path=tmp_path / "capsule")
+
+    assert claim is not None
+    capsule = claim.capsule.path
+    claimed = git(capsule, "rev-parse", "HEAD")
+    assert generic_stamped_capsule.capsule_status(capsule) == "stalled"
+    assert git(capsule, "log", "-1", "--format=%s").strip() == "Submit checksums"
+    assert claim.provenance == generic_stamped_capsule.read_provenance(capsule)
+
+    result = generic_stamped_capsule.complete_run(claim)
+
+    assert (result.outcome, result.exit_code) == ("successful", 0)
+    assert git(capsule, "merge-base", "--is-ancestor", claimed.strip(), "HEAD") == ""
+    assert generic_stamped_capsule.claim_run(spec=spec, path=capsule) is None
+
+
+def test_a_file_that_a_command_needs_on_disk_is_fetched_and_the_rest_stays_remote(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    # Without a mount, an annexed file is a link without content, unless it is fetched.
+    command = (
+        "cat sourcedata/files/participants.tsv > derivatives/participants.tsv; "
+        "test -e sourcedata/files/sub-01/sub-01_recording.dat || echo remote > derivatives/recording.txt"
+    )
+    spec = _write_spec(
+        directory=tmp_path / "operation",
+        file_server=file_server,
+        image=image,
+        command=command,
+        extra='stream = "adapter"\nfetch = ["sourcedata/files/participants.tsv"]',
+    )
+
+    result = generic_stamped_capsule.execute(spec=spec, path=tmp_path / "capsule")
+
+    capsule = result.capsule.path
+    assert result.outcome == "successful"
+    assert (capsule / "derivatives" / "participants.tsv").read_bytes() == file_server.files["participants.tsv"]
+    assert (capsule / "derivatives" / "recording.txt").read_text() == "remote\n"
+    assert git(capsule, "annex", "find", "--in=here").splitlines() == [
+        "code/envs/alpine/image",
+        "sourcedata/files/participants.tsv",
+    ]
+    record = _run_record(capsule, grep="RUNCMD. checksums")
+    assert record["extra_inputs"] == ["code/envs/alpine/image", "sourcedata/files/participants.tsv"]
+    assert record["cmd"].startswith(
+        "generic-stamped-capsule stream --image code/envs/alpine/image --annex --option=--cleanenv --outputs",
+    )
+    assert not (capsule / "logs" / "fuse.log").exists()
+    assert generic_stamped_capsule.read_provenance(capsule)["run"]["stream"] == "adapter"
+
+
+def test_a_command_that_streams_by_itself_gets_the_git_directory_of_a_capsule_on_a_branch(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--quiet", "--bare", str(remote)], check=True)
+    repository = tmp_path / "repository"
+    repository.mkdir()
+    git(repository, "init", "--quiet")
+    git(repository, "commit", "--quiet", "--allow-empty", "-m", "Start main")
+    git(repository, "remote", "add", "origin", str(remote))
+    # What git-annex and datalad-fuse's adapter need of the image's view: the capsule's git
+    # directory, which for a worktree is in the clone, and a configuration of git's own.
+    command = (
+        "(test -f .git/HEAD && test -d .git/annex && echo found || echo missing) > derivatives/git_directory.txt; "
+        "env | grep '^GIT_CONFIG' | sort > derivatives/git_configuration.txt"
+    )
+    # Apptainer binds /tmp by default, where the tests keep the clone, which would hide a missing bind.
+    options = ["--cleanenv", "--no-mount", "tmp"]
+
+    def run_with(stream: str) -> pathlib.Path:
+        spec = _write_spec(
+            directory=tmp_path / "operation",
+            file_server=file_server,
+            image=image,
+            command=command,
+            extra=f'stream = "{stream}"',
+            options=options,
+        )
+        capsule = repository / "capsules" / "checksums"
+        result = generic_stamped_capsule.execute(spec=spec, path=capsule, branch="checksums")
+        assert result.outcome == "successful"
+        return capsule
+
+    capsule = run_with("adapter")
+
+    assert (capsule / "derivatives" / "git_directory.txt").read_text() == "found\n"
+    configuration = dict(
+        line.split("=", 1) for line in (capsule / "derivatives" / "git_configuration.txt").read_text().splitlines()
+    )
+    assert configuration["GIT_CONFIG_GLOBAL"] == "/dev/null"
+    assert configuration["GIT_CONFIG_NOSYSTEM"] == "1"
+    settings = {
+        configuration[f"GIT_CONFIG_KEY_{index}"]: configuration[f"GIT_CONFIG_VALUE_{index}"]
+        for index in range(int(configuration["GIT_CONFIG_COUNT"]))
+    }
+    assert settings == {
+        "user.name": "Tests",
+        "user.email": "tests@example.invalid",
+        "remote.origin.annex-ignore": "true",
+    }
+
+    # A command that reads through the mount needs no git, and is given none.
+    capsule = run_with("mount")
+
+    assert (capsule / "derivatives" / "git_directory.txt").read_text() == "missing\n"
+    assert (capsule / "derivatives" / "git_configuration.txt").read_text() == ""
+
+
+@pytest.mark.parametrize("fetch", [[], ["sourcedata/files/participants.tsv"]])
+def test_what_is_fetched_follows_the_specification_from_run_to_run(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+    fetch: list[str],
+) -> None:
+    fetching = _write_spec(
+        directory=tmp_path / "operation",
+        file_server=file_server,
+        image=image,
+        extra='fetch = ["sourcedata/files/sub-01/sub-01_notes.txt"]',
+    )
+    capsule = generic_stamped_capsule.execute(spec=fetching, path=tmp_path / "capsule").capsule.path
+    changed = _write_spec(
+        directory=tmp_path / "operation",
+        file_server=file_server,
+        image=image,
+        extra=f"fetch = {json.dumps(fetch)}",
+    )
+
+    result = generic_stamped_capsule.execute(spec=changed, path=capsule)
+
+    assert result.outcome == "successful"
+    extra_inputs = _run_record(capsule, grep="RUNCMD. checksums")["extra_inputs"]
+    assert extra_inputs == ["code/envs/alpine/image", *fetch]
+    assert git(capsule, "status", "--porcelain") == ""

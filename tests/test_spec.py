@@ -200,3 +200,56 @@ def test_more_files_of_a_source_are_read_as_url_records() -> None:
 def test_more_files_that_cannot_be_minted_are_refused(files: str, reported: str) -> None:
     with pytest.raises(generic_stamped_capsule.SpecError, match=reported):
         generic_stamped_capsule.parse_spec(text=CAPSULE + SOURCES + files + "\n" + CONTAINER + RUN)
+
+
+def test_an_operation_that_streams_by_itself_says_so_and_what_it_needs_on_disk() -> None:
+    run = RUN + 'stream = "adapter"\nfetch = ["sourcedata/files/dandiset.yaml"]\n'
+
+    spec = generic_stamped_capsule.parse_spec(text=CAPSULE + SOURCES + CONTAINER + run)
+
+    assert spec.operation.stream == "adapter"
+    assert spec.operation.fetch == ("sourcedata/files/dandiset.yaml",)
+    assert generic_stamped_capsule.parse_spec(text=MINIMAL).operation.stream == "mount"
+    assert generic_stamped_capsule.STREAM_MODES == ("mount", "adapter")
+
+
+def test_a_consumer_adds_to_the_description_of_its_capsules() -> None:
+    extra = """
+[dataset_description]
+Name = "DANDI Validations: dandi validate of Dandiset 000628"
+
+[[dataset_description.GeneratedBy]]
+Name = "dandi validate"
+Version = "bec91fa"
+
+[dataset_description.DandiValidations]
+dandiset_id = "000628"
+assets = 12
+"""
+
+    spec = generic_stamped_capsule.parse_spec(text=MINIMAL + extra)
+
+    assert spec.dataset_description == {
+        "Name": "DANDI Validations: dandi validate of Dandiset 000628",
+        "GeneratedBy": [{"Name": "dandi validate", "Version": "bec91fa"}],
+        "DandiValidations": {"dandiset_id": "000628", "assets": 12},
+    }
+    assert generic_stamped_capsule.parse_spec(text=MINIMAL).dataset_description == {}
+
+
+@pytest.mark.parametrize(
+    ("addition", "reported"),
+    [
+        ('[run2]\nstream = "adapter"', "unknown tables"),
+        ('stream = "fuse"', "stream must be one of mount, adapter"),
+        ('fetch = "sourcedata/files/dandiset.yaml"', r"\[run\] fetch"),
+        ('fetch = ["../dandiset.yaml"]', "inside the capsule"),
+        ('[dataset_description]\nStampedCapsule = { name = "mine" }', "cannot set what the framework writes"),
+        ('[dataset_description]\nDatasetType = "raw"', "cannot set what the framework writes"),
+        ('[dataset_description]\nGeneratedBy = "dandi validate"', "must be a list of tables"),
+        ('[dataset_description]\nSourceDatasets = ["https://example.org"]', "must be a list of tables"),
+    ],
+)
+def test_what_the_framework_does_not_know_of_a_run_is_refused(addition: str, reported: str) -> None:
+    with pytest.raises(generic_stamped_capsule.SpecError, match=reported):
+        generic_stamped_capsule.parse_spec(text=MINIMAL + addition + "\n")

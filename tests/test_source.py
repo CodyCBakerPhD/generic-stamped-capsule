@@ -220,8 +220,11 @@ def test_a_dandi_manifest_is_minted_as_the_archive_served_it(
         format_name="dandi",
     )
 
-    with pytest.raises(generic_stamped_capsule.SourceError, match="Zarr"):
+    # A file that cannot be minted fails the minting, which a run records, rather than the plan.
+    with pytest.raises(generic_stamped_capsule.MintError, match="Zarr"):
         generic_stamped_capsule.add_source(capsule=capsule, source=source)
+    assert not (capsule.path / "sourcedata" / "000006").exists()
+    assert git(capsule.path, "status", "--porcelain") == ""
 
     skipping = generic_stamped_capsule.Source(
         name="000006",
@@ -339,3 +342,38 @@ def test_a_change_of_the_extra_files_mints_the_source_again(
         "sourcedata/files/sub-01/sub-01_notes.txt",
     ]
     assert git(capsule.path, "status", "--porcelain") == ""
+
+
+def test_a_source_that_cannot_be_minted_is_recorded_as_a_failed_run(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+) -> None:
+    operation = tmp_path / "operation"
+    operation.mkdir()
+    assets = [
+        {
+            "path": "sub-01/sub-01_ecephys.nwb.zarr",
+            "contentUrl": [f"{file_server.url}/zarr/1/"],
+            "encodingFormat": "application/x-zarr",
+        },
+        {"path": "participants.tsv", "contentUrl": [file_server.url_of("participants.tsv")], "contentSize": 30},
+    ]
+    (operation / "assets.jsonld").write_text(json.dumps(assets))
+    (operation / "capsule.toml").write_text(
+        '[capsule]\nname = "inventory"\n[[sources]]\nname = "000006"\nmanifest = "assets.jsonld"\nformat = "dandi"\n'
+        '[container]\nname = "alpine"\nimage = "alpine.sif"\n[run]\ncommand = "true"\n',
+    )
+    spec = generic_stamped_capsule.load_spec(operation / "capsule.toml")
+
+    result = generic_stamped_capsule.execute(spec=spec, path=tmp_path / "capsule")
+
+    capsule = result.capsule.path
+    assert (result.outcome, result.exit_code) == ("failed", 1)
+    assert "a Zarr asset is a directory of objects" in (capsule / "logs" / "error.txt").read_text()
+    assert "a Zarr asset is a directory of objects" in (capsule / "logs" / "source-000006.log").read_text()
+    assert git(capsule, "log", "--format=%s").splitlines() == [
+        "Record inventory (failed)",
+        "Submit inventory",
+        "Start the capsule",
+    ]
+    assert git(capsule, "status", "--porcelain") == ""

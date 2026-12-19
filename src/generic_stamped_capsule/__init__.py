@@ -10,7 +10,8 @@ Its history is made of two kinds of recorded run:
    a datalad-fuse mount (``ensure_container``, ``run_operation``, ``stream``).
 
 ``execute`` takes a capsule through one run of a specification (``load_spec``), which is all that
-an operation needs to supply.
+an operation needs to supply. ``claim_run`` and ``complete_run`` are its two halves, for a consumer
+that acts on the capsule in between.
 """
 
 from ._capsule import (
@@ -28,10 +29,11 @@ from ._capsule import (
 )
 from ._cli import main
 from ._container import Container, ContainerError, RegisteredContainer, call_format, ensure_container
-from ._execute import ExecuteResult, execute, run_identity
+from ._execute import Claim, ExecuteResult, claim_run, complete_run, execute, run_identity
 from ._formats import FORMATS, Format, Manifest, ManifestError, Unsupported, read_manifest
 from ._git import checkout_branch, commit, ensure_annex, push, push_annex
 from ._manifest import ManifestFile, ManifestNotFoundError, load_manifest
+from ._memory import MemoryCapError, MemoryUsage, memory_cap, memory_limit_bytes
 from ._mint import MintError, MintResult, mint
 from ._process import CommandError
 from ._records import (
@@ -55,7 +57,7 @@ from ._source import (
     source_provenance,
     write_manifest,
 )
-from ._spec import Operation, Spec, SpecError, load_spec, parse_spec
+from ._spec import STREAM_MODES, Operation, Spec, SpecError, load_spec, parse_spec
 from ._stream import APPTAINER_OPTIONS_VARIABLE, StreamError, stream
 from ._versions import backend_environment, host_versions
 
@@ -64,10 +66,12 @@ __all__ = [
     "CAPSULE_STATUSES",
     "DIGEST_BACKENDS",
     "FORMATS",
+    "STREAM_MODES",
     "TIMEOUT_EXIT_CODE",
     "Capsule",
     "CapsuleError",
     "CapsuleStatus",
+    "Claim",
     "CommandError",
     "Container",
     "ContainerError",
@@ -77,6 +81,8 @@ __all__ = [
     "ManifestError",
     "ManifestFile",
     "ManifestNotFoundError",
+    "MemoryCapError",
+    "MemoryUsage",
     "MintError",
     "MintResult",
     "Operation",
@@ -98,7 +104,9 @@ __all__ = [
     "capsule_status",
     "check_records",
     "checkout_branch",
+    "claim_run",
     "commit",
+    "complete_run",
     "create_capsule",
     "ensure_annex",
     "ensure_container",
@@ -109,6 +117,8 @@ __all__ = [
     "load_manifest",
     "load_spec",
     "main",
+    "memory_cap",
+    "memory_limit_bytes",
     "mint",
     "mint_source",
     "needs_minting",

@@ -43,7 +43,6 @@ __all__ = [
 _log = logging.getLogger(__name__)
 
 _SHA256_KEY_RE = re.compile(r"SHA256E?-s\d+--(?P<sha256>[0-9a-f]{64})(\..*)?")
-_REPORTED = 5
 
 
 class SourceError(ValueError):
@@ -225,8 +224,8 @@ def plan_source(*, source: Source, base: pathlib.Path | None = None) -> SourcePl
     Raises
     ------
     SourceError
-        If the manifest cannot be read, lists nothing that can be minted, or lists files that
-        cannot be minted and those are not skipped.
+        If the manifest cannot be read, or lists nothing that can be minted. Files that cannot be
+        minted and are not skipped fail the minting instead (see ``mint``), which is recorded.
 
     """
     manifest_file = load_manifest(location=source.manifest, base=base)
@@ -240,13 +239,6 @@ def plan_source(*, source: Source, base: pathlib.Path | None = None) -> SourcePl
     except ManifestError as error:
         message = f"The manifest of source {source.name} ({source.manifest}) cannot be read. {error}"
         raise SourceError(message) from error
-    if manifest.unsupported and source.unsupported == "error":
-        examples = [f"{entry.path} ({entry.reason})" for entry in manifest.unsupported[:_REPORTED]]
-        message = (
-            f"{len(manifest.unsupported)} files of source {source.name} cannot be minted, such as: "
-            f"{'; '.join(examples)}. Set `unsupported` to `skip` to leave them out."
-        )
-        raise SourceError(message)
     if not manifest.records:
         message = f"The manifest of source {source.name} ({source.manifest}) lists no file that can be minted."
         raise SourceError(message)

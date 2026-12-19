@@ -31,3 +31,6 @@ image = "oras://ghcr.io/dandi-validations/dandi-validation:sif-d0.82.0s0.14.0n0.
 code = ["validate.sh"]
 command = ["bash", "code/validate.sh", "sourcedata/000628"]
 timeout = 330
+# The command reads plain files through the mount, as it would read downloaded ones. DANDI
+# Validations itself runs `dandi validate --missing-file-content=stream` with `stream = "adapter"`
+# and `fetch = ["sourcedata/000628/dandiset.yaml"]`, which is several times faster (see the README).

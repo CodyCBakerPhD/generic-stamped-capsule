@@ -77,3 +77,12 @@ def test_the_call_format_quotes_what_it_is_given() -> None:
 def test_a_container_needs_a_name_that_is_safe_as_a_file_name() -> None:
     with pytest.raises(generic_stamped_capsule.ContainerError, match="container's name"):
         generic_stamped_capsule.Container(name="my image", image="docker://alpine:3.20")
+
+
+def test_the_call_format_of_an_operation_that_streams_by_itself_mounts_nothing() -> None:
+    call = generic_stamped_capsule.call_format(options=("--cleanenv",), stream_paths=[], annex=True)
+
+    assert (
+        call
+        == "generic-stamped-capsule stream --image {img} --annex --option=--cleanenv --outputs {{outputs}} -- {cmd}"
+    )
