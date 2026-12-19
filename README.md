@@ -1,0 +1,2 @@
+# generic-stamped-capsule
+Prototype
