@@ -1,0 +1,131 @@
+"""
+Run any containerized operation over remote URLs, and record it as a STAMPED job capsule.
+
+A capsule is one DataLad dataset that holds one operation, its inputs, its runs and its results.
+Its history is made of two kinds of recorded run:
+
+1. A **source** is minted from a manifest of URLs: every file annexed with its URL, none
+   downloaded (``add_source``, ``mint``).
+2. The **operation** runs in its image over the sources, whose content it reads on demand through
+   a datalad-fuse mount (``ensure_container``, ``run_operation``, ``stream``).
+
+``execute`` takes a capsule through one run of a specification (``load_spec``), which is all that
+an operation needs to supply.
+"""
+
+from ._capsule import (
+    CAPSULE_STATUSES,
+    Capsule,
+    CapsuleError,
+    CapsuleStatus,
+    build_dataset_description,
+    capsule_status,
+    create_capsule,
+    framework_version,
+    open_capsule,
+    read_dataset_description,
+    read_provenance,
+)
+from ._cli import main
+from ._container import Container, ContainerError, RegisteredContainer, call_format, ensure_container
+from ._execute import ExecuteResult, execute, run_identity
+from ._formats import FORMATS, Format, Manifest, ManifestError, Unsupported, read_manifest
+from ._git import checkout_branch, commit, ensure_annex, push, push_annex
+from ._manifest import ManifestFile, ManifestNotFoundError, load_manifest
+from ._mint import MintError, MintResult, mint
+from ._process import CommandError
+from ._records import (
+    DIGEST_BACKENDS,
+    Record,
+    RecordError,
+    check_records,
+    parse_record,
+    record_as_object,
+    records_digest,
+)
+from ._run import TIMEOUT_EXIT_CODE, RunResult, format_command, run_operation
+from ._source import (
+    Source,
+    SourceError,
+    SourcePlan,
+    add_source,
+    mint_source,
+    needs_minting,
+    plan_source,
+    source_provenance,
+    write_manifest,
+)
+from ._spec import Operation, Spec, SpecError, load_spec, parse_spec
+from ._stream import APPTAINER_OPTIONS_VARIABLE, StreamError, stream
+from ._versions import backend_environment, host_versions
+
+__all__ = [
+    "APPTAINER_OPTIONS_VARIABLE",
+    "CAPSULE_STATUSES",
+    "DIGEST_BACKENDS",
+    "FORMATS",
+    "TIMEOUT_EXIT_CODE",
+    "Capsule",
+    "CapsuleError",
+    "CapsuleStatus",
+    "CommandError",
+    "Container",
+    "ContainerError",
+    "ExecuteResult",
+    "Format",
+    "Manifest",
+    "ManifestError",
+    "ManifestFile",
+    "ManifestNotFoundError",
+    "MintError",
+    "MintResult",
+    "Operation",
+    "Record",
+    "RecordError",
+    "RegisteredContainer",
+    "RunResult",
+    "Source",
+    "SourceError",
+    "SourcePlan",
+    "Spec",
+    "SpecError",
+    "StreamError",
+    "Unsupported",
+    "add_source",
+    "backend_environment",
+    "build_dataset_description",
+    "call_format",
+    "capsule_status",
+    "check_records",
+    "checkout_branch",
+    "commit",
+    "create_capsule",
+    "ensure_annex",
+    "ensure_container",
+    "execute",
+    "format_command",
+    "framework_version",
+    "host_versions",
+    "load_manifest",
+    "load_spec",
+    "main",
+    "mint",
+    "mint_source",
+    "needs_minting",
+    "open_capsule",
+    "parse_record",
+    "parse_spec",
+    "plan_source",
+    "push",
+    "push_annex",
+    "read_dataset_description",
+    "read_manifest",
+    "read_provenance",
+    "record_as_object",
+    "records_digest",
+    "run_identity",
+    "run_operation",
+    "source_provenance",
+    "stream",
+    "write_manifest",
+]

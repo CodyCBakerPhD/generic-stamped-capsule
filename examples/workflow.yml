@@ -1,0 +1,44 @@
+# A consumer's whole workflow: run the specification at the root of its repository, and keep the
+# capsule on a branch of that same repository.
+#
+# Copy it to .github/workflows/ beside a capsule.toml. Each run is claimed, minted, run and
+# recorded on the branch `capsule`, which is pushed twice: when the run is claimed, and when it is
+# recorded. A run on inputs that already succeeded does nothing, unless it is forced.
+
+name: Run the capsule
+
+on:
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Run even if the same inputs already succeeded
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: capsule
+  cancel-in-progress: false
+
+jobs:
+  Run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up generic-stamped-capsule
+        uses: CodyCBakerPhD/generic-stamped-capsule/.github/actions/setup@main
+
+      - name: Run the capsule
+        env:
+          FORCE: ${{ inputs.force && '--force' || '' }}
+        run: |
+          generic-stamped-capsule execute capsule.toml \
+            --capsule capsule \
+            --branch capsule \
+            --push origin \
+            ${FORCE:+"$FORCE"}

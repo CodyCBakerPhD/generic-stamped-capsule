@@ -1,0 +1,33 @@
+# The job of DANDI Validations for one Dandiset, as a specification.
+#
+# What dandi-validations renders into every capsule as code/submit.sh, code/run.sh and
+# code/run_steps.py (about 630 lines) is here this specification and validate.sh: which Dandiset,
+# which image, and the two `dandi validate` calls. Minting the Dandiset from its manifest and
+# running the validation over it are two recorded runs, and the second takes the first's output
+# as its --input.
+#
+#   generic-stamped-capsule execute examples/dandi-validate/capsule.toml --capsule /tmp/000628
+#
+# The Tests workflow does not run this example, whose image is on GHCR.
+
+[capsule]
+name = "dandi+validate"
+description = "dandi validate of Dandiset 000628 (draft)"
+
+[[sources]]
+name = "000628"
+manifest = "https://dandiarchive.s3.amazonaws.com/dandisets/000628/draft/assets.jsonld"
+format = "dandi"
+url = "https://dandiarchive.org/dandiset/000628/draft"
+version = "draft"
+# `dandi validate` finds a Dandiset's root by its dandiset.yaml, which the manifest does not list.
+files = [{ path = "dandiset.yaml", url = "https://dandiarchive.s3.amazonaws.com/dandisets/000628/draft/dandiset.yaml" }]
+
+[container]
+name = "dandi-validation"
+image = "oras://ghcr.io/dandi-validations/dandi-validation:sif-d0.82.0s0.14.0n0.7.2p4.2.0h6.2.0b3.1.1"
+
+[run]
+code = ["validate.sh"]
+command = ["bash", "code/validate.sh", "sourcedata/000628"]
+timeout = 330

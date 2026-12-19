@@ -1,0 +1,49 @@
+name: Set up generic-stamped-capsule
+description: >-
+  Prepare a runner to run a capsule: Apptainer and FUSE, then DataLad with datalad-container and
+  datalad-fuse, git-annex, duct and generic-stamped-capsule itself, from the same ref as this action.
+
+inputs:
+  python-version:
+    description: Python version for the host-side tools.
+    default: "3.13"
+  git-name:
+    description: The name on the commits that a capsule's run makes.
+    default: "github-actions[bot]"
+  git-email:
+    description: The email on the commits that a capsule's run makes.
+    default: "41898282+github-actions[bot]@users.noreply.github.com"
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Set up Apptainer and FUSE
+      shell: bash
+      run: bash "${{ github.action_path }}/../../../scripts/setup_host.sh"
+
+    - name: Install the host tools and generic-stamped-capsule
+      shell: bash
+      run: |
+        set -euo pipefail
+        python -m pip install --upgrade pip
+        python -m pip install "${{ github.action_path }}/../../.."
+        git annex version | head -n 1
+        datalad --version
+        datalad containers-list --help > /dev/null
+        datalad fusefs --help > /dev/null
+        duct --version
+        generic-stamped-capsule --version
+
+    - name: Configure the git identity of commits made by runs
+      shell: bash
+      env:
+        GIT_NAME: ${{ inputs.git-name }}
+        GIT_EMAIL: ${{ inputs.git-email }}
+      run: |
+        git config --global user.name "$GIT_NAME"
+        git config --global user.email "$GIT_EMAIL"
