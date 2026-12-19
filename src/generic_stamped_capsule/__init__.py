@@ -59,6 +59,7 @@ from ._source import (
 )
 from ._spec import STREAM_MODES, Operation, Spec, SpecError, load_spec, parse_spec
 from ._stream import APPTAINER_OPTIONS_VARIABLE, StreamError, stream
+from ._toml import TomlError, format_toml
 from ._versions import backend_environment, host_versions
 
 __all__ = [
@@ -96,6 +97,7 @@ __all__ = [
     "Spec",
     "SpecError",
     "StreamError",
+    "TomlError",
     "Unsupported",
     "add_source",
     "backend_environment",
@@ -112,6 +114,7 @@ __all__ = [
     "ensure_container",
     "execute",
     "format_command",
+    "format_toml",
     "framework_version",
     "host_versions",
     "load_manifest",

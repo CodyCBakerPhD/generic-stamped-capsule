@@ -18,6 +18,7 @@ Every step that can fail after the claim is recorded as a failed run, with its r
 ``logs/error.txt``, rather than leaving the capsule stalled.
 """
 
+import collections.abc
 import dataclasses
 import datetime
 import hashlib
@@ -43,6 +44,7 @@ from ._capsule import (
 )
 from ._container import ContainerError, RegisteredContainer, ensure_container
 from ._git import checkout_branch, commit, ensure_annex, push, push_annex
+from ._manifest import ManifestFile
 from ._memory import memory_limit_bytes
 from ._mint import MintError
 from ._process import CommandError, remove_tree
@@ -253,6 +255,7 @@ def claim_run(
     branch: str | None = None,
     private: bool = True,
     memory_reserve_gib: float = 0,
+    manifests: collections.abc.Mapping[str, ManifestFile] | None = None,
     now: datetime.datetime | None = None,
 ) -> Claim | None:
     """
@@ -279,6 +282,9 @@ def claim_run(
     memory_reserve_gib : float, default=0
         Cap the run's memory at the machine's less this many GiB (0 for no cap). A machine that
         cannot cap it raises ``MemoryCapError`` here, before anything is claimed.
+    manifests : collections.abc.Mapping[str, ManifestFile] or None, default=None
+        Manifests the caller already loaded, by the name of their source, so that a large one is
+        not downloaded twice. Its URL, if it has one, is what git-annex records for it.
     now : datetime.datetime or None, default=None
         When the run is formed, if not now.
 
@@ -296,7 +302,11 @@ def claim_run(
         # git-annex learns what the remote records about content before it starts recording here.
         ensure_annex(root=path.resolve(), remote=push_to, private=private)
     capsule = create_capsule(path=path, private=private)
-    plans = [plan_source(source=source, base=spec.directory) for source in spec.sources]
+    loaded = manifests or {}
+    plans = [
+        plan_source(source=source, base=spec.directory, manifest_file=loaded.get(source.name))
+        for source in spec.sources
+    ]
     identity = run_identity(spec=spec, plans=plans)
     if (
         not force

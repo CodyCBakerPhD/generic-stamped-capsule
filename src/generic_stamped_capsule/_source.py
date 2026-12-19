@@ -205,7 +205,12 @@ class SourcePlan:
         return records_digest(self.manifest.records)
 
 
-def plan_source(*, source: Source, base: pathlib.Path | None = None) -> SourcePlan:
+def plan_source(
+    *,
+    source: Source,
+    base: pathlib.Path | None = None,
+    manifest_file: ManifestFile | None = None,
+) -> SourcePlan:
     """
     Load a source's manifest and check that the source can be minted from it.
 
@@ -215,6 +220,8 @@ def plan_source(*, source: Source, base: pathlib.Path | None = None) -> SourcePl
         The source.
     base : pathlib.Path or None, default=None
         The directory a relative manifest path is taken from, if not the current one.
+    manifest_file : ManifestFile or None, default=None
+        The manifest, when the caller already loaded it, which is then not loaded again.
 
     Returns
     -------
@@ -228,7 +235,8 @@ def plan_source(*, source: Source, base: pathlib.Path | None = None) -> SourcePl
         minted and are not skipped fail the minting instead (see ``mint``), which is recorded.
 
     """
-    manifest_file = load_manifest(location=source.manifest, base=base)
+    if manifest_file is None:
+        manifest_file = load_manifest(location=source.manifest, base=base)
     files = "".join(json.dumps(record_as_object(record)) + "\n" for record in source.files).encode()
     try:
         manifest = read_manifest(

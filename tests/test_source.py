@@ -377,3 +377,22 @@ def test_a_source_that_cannot_be_minted_is_recorded_as_a_failed_run(
         "Start the capsule",
     ]
     assert git(capsule, "status", "--porcelain") == ""
+
+
+def test_a_manifest_the_caller_already_loaded_is_not_loaded_again(
+    capsule: generic_stamped_capsule.Capsule,
+    file_server: FileServer,
+) -> None:
+    # Nothing is served at this URL, so only the manifest that is given can be read.
+    url = file_server.url_of("never-served.urls.jsonl")
+    content = (json.dumps(file_server.record("participants.tsv")) + "\n").encode()
+    given = generic_stamped_capsule.ManifestFile(content=content, url=f"{url}?versionId=v1")
+
+    plan = generic_stamped_capsule.plan_source(
+        source=generic_stamped_capsule.Source(name="files", manifest=url),
+        manifest_file=given,
+    )
+    generic_stamped_capsule.write_manifest(capsule=capsule, plan=plan)
+
+    assert plan.manifest_file == given
+    assert f"{url}?versionId=v1" in git(capsule.path, "annex", "whereis", "--", plan.manifest_path)
