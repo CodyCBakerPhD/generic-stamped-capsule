@@ -238,6 +238,34 @@ jobs:
 [`examples/workflow.yml`](examples/workflow.yml) is that workflow in full.
 Nothing here is specific to GitHub: the same command runs under SLURM, where `run.json` and the claim name the SLURM job instead.
 
+## Collecting capsules
+
+`collect` reads many capsules where they are hosted, one row each, from a shallow clone of each capsule's branch.
+It finds them in superdatasets, each a repository whose default branch lists capsules as submodules with their branches, and takes others by repository and branch.
+
+```bash
+generic-stamped-capsule collect --superdataset https://github.com/dandi-validations/000006 --beside \
+    --include 'derivatives/capsules/*' --output capsules.tsv
+```
+
+`--beside` clones each capsule from the superdataset's own repository, where `--branch` and `--push` put it.
+Each row holds what the framework records of any capsule: where it was read from, its status, its provenance and its latest run (`capsule_summary`).
+`capsules.json` beside the table describes its columns.
+
+What cannot be cloned or read never stops the others.
+The table of everything that could be read is written first.
+Then each repository or capsule that could not be read is named in one line, and the command exits 1, so that a partial read is never taken for a complete one.
+
+From Python, `collect` takes the function that reads a row from a capsule, so that a consumer tabulates what is its own.
+An exception that function raises names its capsule as a problem, as a capsule that cannot be cloned is.
+`Collection.raise_if_incomplete` then raises `IncompleteCollectionError` once the rows are written.
+
+```python
+collection = generic_stamped_capsule.collect(read=my_row, superdatasets=urls, same_repository=True)
+written = write_my_records(collection.rows)
+collection.raise_if_incomplete(written=written)
+```
+
 ## By hand, and from Python
 
 The two operations are also commands of their own.
@@ -286,7 +314,7 @@ The framework itself is the one thing a capsule names without holding: its run r
 - **Zarr.** A Zarr asset is a directory of objects, not one file with one URL. The `dandi` format names such assets as unsupported.
 - **Docker.** Only Apptainer runs the image, though it runs Docker images.
 - **Dispatch over many inputs.** One capsule is one run. Which Dandisets or assets get a capsule, and when, stays with each consumer.
-- **A capsule among others.** `--branch` holds a capsule on a branch. Pinning it as a submodule of `main`, as DANDI Validations does, stays with the consumer.
+- **A capsule among others.** `--branch` holds a capsule on a branch, and `collect` reads capsules back through the submodules that list them. Pinning a capsule as a submodule of `main`, as DANDI Validations does, stays with the consumer.
 - **A fast mount.** The mount is several times slower than a tool's own streaming (see the measurement above), which is datalad-fuse's to improve.
 
 ## Development

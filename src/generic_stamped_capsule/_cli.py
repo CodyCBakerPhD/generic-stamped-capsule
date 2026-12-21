@@ -8,6 +8,7 @@ import pathlib
 import sys
 
 from ._capsule import LOGS, CapsuleError, capsule_status, create_capsule, framework_version, open_capsule
+from ._collect import CapsuleLocation, capsule_summary, collect, match_paths, write_table
 from ._container import Container, ContainerError, ensure_container
 from ._execute import execute
 from ._formats import FORMATS, ManifestError
@@ -108,6 +109,55 @@ def _add_run_command(commands: "argparse._SubParsersAction[argparse.ArgumentPars
     parser.set_defaults(handler=_run)
 
 
+def _add_collect_command(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", /) -> None:
+    parser = commands.add_parser(
+        "collect",
+        help=(
+            "Tabulate capsules where they are hosted, one row per capsule, from a shallow clone of each branch. "
+            "What cannot be read is named after the table is written, and the command then exits 1."
+        ),
+    )
+    parser.add_argument(
+        "--superdataset",
+        dest="superdatasets",
+        action="append",
+        default=[],
+        metavar="URL",
+        help="A repository whose default branch lists capsules as submodules, each with its branch.",
+    )
+    parser.add_argument(
+        "--capsule",
+        dest="capsules",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("URL", "BRANCH"),
+        help="A capsule named directly: a repository and the branch that holds it.",
+    )
+    parser.add_argument(
+        "--include",
+        dest="patterns",
+        action="append",
+        default=None,
+        metavar="PATTERN",
+        help="Only the submodules whose path matches this shell-style pattern. Every one with a branch by default.",
+    )
+    parser.add_argument(
+        "--beside",
+        dest="same_repository",
+        action="store_true",
+        help="Clone each listed capsule from its superdataset's own repository, whatever URL its submodule names.",
+    )
+    parser.add_argument(
+        "--output",
+        type=pathlib.Path,
+        default=pathlib.Path("capsules.tsv"),
+        help="The table to write, with its sidecar beside it as a .json.",
+    )
+    parser.add_argument("--workers", type=int, default=8, help="How many repositories are cloned at once.")
+    parser.set_defaults(handler=_collect)
+
+
 def _add_recorded_commands(commands: "argparse._SubParsersAction[argparse.ArgumentParser]", /) -> None:
     # What the run records of every capsule run. Their arguments are added to, never renamed (see AGENTS.md).
     mint_parser = commands.add_parser(
@@ -163,6 +213,7 @@ def _build_parser() -> argparse.ArgumentParser:
     status_parser.add_argument("path", type=pathlib.Path, nargs="?", default=pathlib.Path())
     status_parser.set_defaults(handler=_status)
 
+    _add_collect_command(commands)
     _add_recorded_commands(commands)
     return parser
 
@@ -230,6 +281,22 @@ def _run(arguments: argparse.Namespace, /) -> int:
 def _status(arguments: argparse.Namespace, /) -> int:
     print(capsule_status(arguments.path.resolve()))
     return 0
+
+
+def _collect(arguments: argparse.Namespace, /) -> int:
+    collection = collect(
+        read=capsule_summary,
+        superdatasets=arguments.superdatasets,
+        capsules=[CapsuleLocation(url=url, branch=branch) for url, branch in arguments.capsules],
+        include=match_paths(arguments.patterns) if arguments.patterns else None,
+        same_repository=arguments.same_repository,
+        workers=arguments.workers,
+    )
+    written = write_table(rows=collection.rows, path=arguments.output)
+    print("\n".join(str(path) for path in written))
+    for problem in collection.problems:
+        print(problem, file=sys.stderr)
+    return 0 if collection.complete else 1
 
 
 def _mint(arguments: argparse.Namespace, /) -> int:

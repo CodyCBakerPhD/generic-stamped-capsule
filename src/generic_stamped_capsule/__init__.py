@@ -12,6 +12,9 @@ Its history is made of two kinds of recorded run:
 ``execute`` takes a capsule through one run of a specification (``load_spec``), which is all that
 an operation needs to supply. ``claim_run`` and ``complete_run`` are its two halves, for a consumer
 that acts on the capsule in between.
+
+``collect`` reads many capsules where they are hosted, one row each, and names every repository or
+capsule it could not read instead of stopping at it.
 """
 
 from ._capsule import (
@@ -28,6 +31,17 @@ from ._capsule import (
     read_provenance,
 )
 from ._cli import main
+from ._collect import (
+    SUMMARY_COLUMNS,
+    CapsuleLocation,
+    Collection,
+    IncompleteCollectionError,
+    capsule_summary,
+    collect,
+    list_capsules,
+    match_paths,
+    write_table,
+)
 from ._container import Container, ContainerError, RegisteredContainer, call_format, ensure_container
 from ._execute import Claim, ExecuteResult, claim_run, complete_run, execute, run_identity
 from ._formats import FORMATS, Format, Manifest, ManifestError, Unsupported, read_manifest
@@ -68,16 +82,20 @@ __all__ = [
     "DIGEST_BACKENDS",
     "FORMATS",
     "STREAM_MODES",
+    "SUMMARY_COLUMNS",
     "TIMEOUT_EXIT_CODE",
     "Capsule",
     "CapsuleError",
+    "CapsuleLocation",
     "CapsuleStatus",
     "Claim",
+    "Collection",
     "CommandError",
     "Container",
     "ContainerError",
     "ExecuteResult",
     "Format",
+    "IncompleteCollectionError",
     "Manifest",
     "ManifestError",
     "ManifestFile",
@@ -104,9 +122,11 @@ __all__ = [
     "build_dataset_description",
     "call_format",
     "capsule_status",
+    "capsule_summary",
     "check_records",
     "checkout_branch",
     "claim_run",
+    "collect",
     "commit",
     "complete_run",
     "create_capsule",
@@ -117,9 +137,11 @@ __all__ = [
     "format_toml",
     "framework_version",
     "host_versions",
+    "list_capsules",
     "load_manifest",
     "load_spec",
     "main",
+    "match_paths",
     "memory_cap",
     "memory_limit_bytes",
     "mint",
@@ -141,4 +163,5 @@ __all__ = [
     "source_provenance",
     "stream",
     "write_manifest",
+    "write_table",
 ]
