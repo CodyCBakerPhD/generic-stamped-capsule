@@ -64,7 +64,7 @@ from ._git import checkout_branch, commit, ensure_annex, push, push_annex
 from ._manifest import ManifestFile, ManifestNotFoundError, load_manifest
 from ._memory import MemoryCapError, MemoryUsage, memory_cap, memory_limit_bytes
 from ._mint import MintError, MintResult, mint
-from ._process import CommandError
+from ._process import CommandError, tool_environment
 from ._records import (
     DIGEST_BACKENDS,
     Record,
@@ -198,6 +198,7 @@ __all__ = [
     "run_usage",
     "source_provenance",
     "stream",
+    "tool_environment",
     "write_manifest",
     "write_table",
 ]

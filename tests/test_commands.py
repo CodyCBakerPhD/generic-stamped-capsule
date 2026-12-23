@@ -1,4 +1,7 @@
+import os
+import pathlib
 import shlex
+import sys
 
 import pytest
 
@@ -86,3 +89,12 @@ def test_the_call_format_of_an_operation_that_streams_by_itself_mounts_nothing()
         call
         == "generic-stamped-capsule stream --image {img} --annex --option=--cleanenv --outputs {{outputs}} -- {cmd}"
     )
+
+
+def test_the_tools_run_with_the_interpreters_own_scripts_first(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", "/usr/bin")
+
+    environment = generic_stamped_capsule.tool_environment()
+
+    # A consumer that runs a script of its own commands finds them, and the framework's, the same way.
+    assert environment["PATH"].split(os.pathsep) == [str(pathlib.Path(sys.executable).parent), "/usr/bin"]
