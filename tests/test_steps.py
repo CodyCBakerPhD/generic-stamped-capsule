@@ -269,3 +269,70 @@ def test_claiming_a_run_again_removes_what_the_last_one_wrote(
     assert not (capsule / "derivatives").exists()
     assert git(capsule, "ls-files", "derivatives") == ""
     assert generic_stamped_capsule.capsule_status(capsule) == "stalled"
+
+
+def test_a_claimed_run_is_completed_one_phase_at_a_time_from_the_capsule(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    spec = _write_spec(directory=tmp_path / "operation", file_server=file_server, image=image, run=STEPS)
+    claimed = generic_stamped_capsule.claim_run(spec=spec, path=tmp_path / "capsule")
+    assert claimed is not None
+    capsule = claimed.capsule.path
+
+    # Each phase is given the run as the capsule holds it, as a process of its own would read it.
+    claim = generic_stamped_capsule.open_claim(path=capsule)
+    assert claim.spec.operation.steps == spec.operation.steps
+    assert [plan.digest for plan in claim.plans] == [plan.digest for plan in claimed.plans]
+    assert claim.provenance == claimed.provenance
+
+    generic_stamped_capsule.mint_sources(claim)
+    assert git(capsule, "log", "-1", "--format=%s").strip() == (
+        "[DATALAD RUNCMD] Mint sourcedata/files from sourcedata/files.urls.jsonl"
+    )
+    minted = git(capsule, "rev-parse", "HEAD")
+    # A source that is minted from the manifest the capsule holds is left alone.
+    generic_stamped_capsule.mint_sources(generic_stamped_capsule.open_claim(path=capsule))
+    assert git(capsule, "rev-parse", "HEAD") == minted
+
+    assert generic_stamped_capsule.run_claimed(generic_stamped_capsule.open_claim(path=capsule)) == 0
+    assert git(capsule, "log", "-1", "--format=%s").strip() == "[DATALAD RUNCMD] checksums: gzip"
+    assert json.loads((capsule / "logs" / "run.json").read_text())["exit_code"] == 0
+
+    result = generic_stamped_capsule.record_run(generic_stamped_capsule.open_claim(path=capsule))
+    assert (result.outcome, result.exit_code) == ("successful", 0)
+    assert git(capsule, "log", "-1", "--format=%s").strip() == "Record checksums (successful)"
+    assert git(capsule, "status", "--porcelain") == ""
+
+
+def test_a_run_that_stops_at_its_sources_is_recorded_as_failed(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    spec = _write_spec(directory=tmp_path / "operation", file_server=file_server, image=image, run=STEPS)
+    # A file without a digest whose URL does not answer cannot be minted.
+    missing = {"path": "missing.dat", "url": file_server.url_of("missing.dat")}
+    with (tmp_path / "operation" / "files.urls.jsonl").open("a") as manifest:
+        manifest.write(json.dumps(missing) + "\n")
+    claimed = generic_stamped_capsule.claim_run(spec=spec, path=tmp_path / "capsule")
+    assert claimed is not None
+    capsule = claimed.capsule.path
+
+    claim = generic_stamped_capsule.open_claim(path=capsule)
+    with pytest.raises(generic_stamped_capsule.MintError):
+        generic_stamped_capsule.mint_sources(claim)
+    result = generic_stamped_capsule.record_run(claim)
+
+    assert (result.outcome, result.exit_code) == ("failed", 1)
+    assert (capsule / "logs" / "error.txt").read_text().startswith("MintError: ")
+    assert json.loads((capsule / "logs" / "run.json").read_text())["exit_code"] == 1
+    assert git(capsule, "status", "--porcelain") == ""
+
+
+def test_a_directory_without_a_claimed_run_cannot_be_opened(tmp_path: pathlib.Path) -> None:
+    capsule = generic_stamped_capsule.create_capsule(path=tmp_path / "capsule").path
+
+    with pytest.raises(generic_stamped_capsule.CapsuleError, match=r"no code/capsule\.toml"):
+        generic_stamped_capsule.open_claim(path=capsule)

@@ -12,7 +12,9 @@ Its history is made of two kinds of recorded run:
 
 ``execute`` takes a capsule through one run of a specification (``load_spec``), which is all that
 an operation needs to supply. ``claim_run`` and ``complete_run`` are its two halves, for a consumer
-that acts on the capsule in between.
+that acts on the capsule in between. ``complete_run`` is in turn ``mint_sources``, ``run_claimed``
+and ``record_run``, each of which can run in a process of its own on a claim that ``open_claim``
+reads back from the capsule.
 
 ``collect`` reads many capsules where they are hosted, one row each, and names every repository or
 capsule it could not read instead of stopping at it.
@@ -45,7 +47,18 @@ from ._collect import (
 )
 from ._compress import GzipResult, SizeLimitError, gzip_file
 from ._container import Container, ContainerError, RegisteredContainer, call_format, ensure_container
-from ._execute import Claim, ExecuteResult, claim_run, complete_run, execute, run_identity
+from ._execute import (
+    Claim,
+    ExecuteResult,
+    claim_run,
+    complete_run,
+    execute,
+    mint_sources,
+    open_claim,
+    record_run,
+    run_claimed,
+    run_identity,
+)
 from ._formats import FORMATS, Format, Manifest, ManifestError, Unsupported, read_manifest
 from ._git import checkout_branch, commit, ensure_annex, push, push_annex
 from ._manifest import ManifestFile, ManifestNotFoundError, load_manifest
@@ -163,8 +176,10 @@ __all__ = [
     "memory_limit_bytes",
     "mint",
     "mint_source",
+    "mint_sources",
     "needs_minting",
     "open_capsule",
+    "open_claim",
     "parse_record",
     "parse_spec",
     "plan_source",
@@ -174,7 +189,9 @@ __all__ = [
     "read_manifest",
     "read_provenance",
     "record_as_object",
+    "record_run",
     "records_digest",
+    "run_claimed",
     "run_identity",
     "run_operation",
     "run_steps",

@@ -309,6 +309,9 @@ generic-stamped-capsule run --capsule capsule --container alpine \
 
 Every step is a function too: `create_capsule`, `add_source`, `ensure_container`, `run_operation`, `execute`.
 `execute` is `claim_run` followed by `complete_run`, for a consumer that acts on the capsule's commits in between, as DANDI Validations pins each capsule in `main` once it is claimed and again once it is recorded.
+`complete_run` is in turn `mint_sources`, `run_claimed` and `record_run`.
+Each can run in a process of its own, on a claim that `open_claim` reads back from the capsule, so a consumer can hold a capsule's run as a script of its own commands, one for each recorded operation, and run that script.
+DANDI Validations does: each of its capsules holds a `code/run.sh` of two lines, `dandi-validations setup ...` and `dandi-validations validate ...`, which its jobs run.
 A consumer that forms a specification per run writes it with `format_toml`, so the capsule keeps it as `code/capsule.toml`, and hands `claim_run` any manifest it already downloaded, so that a large one is not downloaded twice.
 
 Options of `apptainer exec` that belong to a machine rather than to an operation go in `GENERIC_STAMPED_CAPSULE_APPTAINER_OPTIONS`, which no run record holds (e.g. `--userns` where Apptainer cannot use its setuid starter).

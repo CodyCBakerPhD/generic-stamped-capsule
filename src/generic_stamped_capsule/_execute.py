@@ -15,6 +15,11 @@ Take a capsule through one run of its specification: form, claim, mint, run and 
 ``claim_run`` does the first two and ``complete_run`` the rest, so that a consumer can act on a
 capsule's commits in between, such as pinning it in another branch. ``execute`` does both.
 
+``complete_run`` is itself ``mint_sources``, ``run_claimed`` and ``record_run``, one after the
+other. Each can run in a process of its own, on a claim that ``open_claim`` reads back from the
+capsule, so that a consumer can hold the run of a capsule as a script of its own commands, one for
+each recorded operation, and run that.
+
 Every step that can fail after the claim is recorded as a failed run, with its reason in
 ``logs/error.txt``, rather than leaving the capsule stalled.
 """
@@ -31,27 +36,39 @@ import shutil
 import socket
 
 from ._capsule import (
+    CODE,
     DATASET_DESCRIPTION,
     ENVIRONMENTS,
     LOGS,
     SOURCEDATA,
     SUBMITTED_MARKER_PREFIX,
     Capsule,
+    CapsuleError,
     build_dataset_description,
     capsule_status,
     create_capsule,
     framework_version,
+    open_capsule,
     read_provenance,
 )
 from ._container import ContainerError, RegisteredContainer, ensure_container
+from ._formats import FORMATS
 from ._git import checkout_branch, commit, ensure_annex, push, push_annex
 from ._manifest import ManifestFile
 from ._memory import memory_limit_bytes
 from ._mint import MintError
-from ._process import CommandError, remove_paths, remove_tree
+from ._process import CommandError, remove_paths, remove_tree, run
 from ._run import RunResult, run_steps
-from ._source import SourcePlan, mint_source, needs_minting, plan_source, source_provenance, write_manifest
-from ._spec import SPEC_FILE_NAME, Spec, SpecError
+from ._source import (
+    Source,
+    SourcePlan,
+    mint_source,
+    needs_minting,
+    plan_source,
+    source_provenance,
+    write_manifest,
+)
+from ._spec import SPEC_FILE_NAME, Spec, SpecError, load_spec
 from ._versions import backend_environment, host_versions
 
 __all__ = [
@@ -60,6 +77,10 @@ __all__ = [
     "claim_run",
     "complete_run",
     "execute",
+    "mint_sources",
+    "open_claim",
+    "record_run",
+    "run_claimed",
     "run_identity",
 ]
 
@@ -373,19 +394,125 @@ def _run_record(result: RunResult, /) -> dict:
     return record
 
 
-def complete_run(claim: Claim, /) -> ExecuteResult:
+def _stored_manifest(*, capsule: Capsule, source: Source) -> ManifestFile:
+    path = Capsule.manifest_path(name=source.name, suffix=FORMATS[source.format_name].suffix)
+    manifest = capsule.path / path
+    if manifest.is_symlink() and not manifest.exists():
+        # A clone holds an annexed manifest as a link, whose content is where its URL serves it.
+        run(command=["datalad", "get", "--", path], cwd=capsule.path)
+    if not manifest.is_file():
+        message = f"{capsule.path} does not hold the manifest of its source {source.name}, {path}."
+        raise CapsuleError(message)
+    return ManifestFile(content=manifest.read_bytes())
+
+
+def open_claim(*, path: pathlib.Path, push_to: str | None = None, memory_reserve_gib: float = 0) -> Claim:
     """
-    Mint the sources of a claimed run, run its operation, and record it.
+    Read back the run that a capsule's latest claim formed, to complete it or to run it again.
+
+    The specification is the one the capsule keeps, ``code/capsule.toml``, and each source's
+    manifest is the one it holds in ``sourcedata/``. A relative path in that specification is
+    taken from the capsule's ``code/``, so an image that it names by a relative path must be one
+    the capsule already holds.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The capsule's directory.
+    push_to : str or None, default=None
+        The remote to push the capsule's branch and its git-annex branch to when the run is recorded.
+    memory_reserve_gib : float, default=0
+        Cap the run's memory at the machine's less this many GiB (0 for no cap).
+
+    Returns
+    -------
+    Claim
+        The claim, to give ``mint_sources``, ``run_claimed``, ``record_run`` or ``complete_run``.
+
+    Raises
+    ------
+    CapsuleError
+        If the directory is not a capsule, or holds no specification or lacks a manifest.
+
+    """
+    capsule = open_capsule(path)
+    specification = capsule.code_directory / SPEC_FILE_NAME
+    if not specification.is_file():
+        message = f"{capsule.path} holds no run to open: it has no {CODE}/{SPEC_FILE_NAME}."
+        raise CapsuleError(message)
+    spec = load_spec(specification)
+    plans = [
+        plan_source(source=source, manifest_file=_stored_manifest(capsule=capsule, source=source))
+        for source in spec.sources
+    ]
+    return Claim(
+        capsule=capsule,
+        spec=spec,
+        plans=tuple(plans),
+        provenance=read_provenance(capsule.path),
+        push_to=push_to,
+        memory_limit_bytes=memory_limit_bytes(memory_reserve_gib),
+    )
+
+
+def _record_error(*, capsule: Capsule, error: Exception) -> None:
+    capsule.logs_directory.mkdir(exist_ok=True)
+    (capsule.path / _ERROR_RECORD).write_text(f"{type(error).__name__}: {error}\n")
+    _log.error("%s", error)
+
+
+def mint_sources(claim: Claim, /) -> None:
+    """
+    Mint each source of a claimed run whose manifest changed since it was last minted, as a recorded run.
+
+    This is the first recorded operation of a capsule. What each minting printed is kept in
+    ``logs/source-{name}.log``.
 
     Parameters
     ----------
     claim : Claim
-        The claim (see ``claim_run``).
+        The claim (see ``claim_run`` and ``open_claim``).
+
+    Raises
+    ------
+    MintError
+        If a source cannot be minted, once the reason is kept in ``logs/error.txt``.
+    CommandError
+        If git cannot say whether a source is minted, with the reason kept there too.
+
+    """
+    capsule = claim.capsule
+    capsule.logs_directory.mkdir(exist_ok=True)
+    try:
+        for plan in claim.plans:
+            if not needs_minting(capsule=capsule, plan=plan):
+                _log.info("%s is minted from the manifest the capsule holds. Nothing to do.", plan.path)
+                continue
+            _log.info("Minting %s (%d files).", plan.path, len(plan.manifest.records))
+            mint_source(capsule=capsule, plan=plan, log_path=capsule.logs_directory / f"source-{plan.source.name}.log")
+    except (MintError, CommandError) as error:
+        _record_error(capsule=capsule, error=error)
+        raise
+
+
+def run_claimed(claim: Claim, /) -> int:
+    """
+    Run the steps of a claimed run in its image, over its sources, each as a recorded run.
+
+    This is the second recorded operation of a capsule. The capsule's ``logs/`` receives what the
+    steps logged (see ``run_steps``), and ``run.json``: how the run went, the image, the versions
+    of the host's tools and the job it ran in. A run that could not be started, or that failed, is
+    recorded there too, with the reason in ``logs/error.txt``.
+
+    Parameters
+    ----------
+    claim : Claim
+        The claim (see ``claim_run`` and ``open_claim``), whose sources are minted.
 
     Returns
     -------
-    ExecuteResult
-        The capsule's status after the run, and the exit code to end with.
+    int
+        0 when every step completed, or else the exit code of the run.
 
     """
     capsule, spec = claim.capsule, claim.spec
@@ -394,14 +521,6 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
     exit_code = 1
     capsule.logs_directory.mkdir(exist_ok=True)
     try:
-        for plan in claim.plans:
-            if needs_minting(capsule=capsule, plan=plan):
-                _log.info("Minting %s (%d files).", plan.path, len(plan.manifest.records))
-                mint_source(
-                    capsule=capsule,
-                    plan=plan,
-                    log_path=capsule.logs_directory / f"source-{plan.source.name}.log",
-                )
         mounted = spec.operation.stream == "mount"
         registered = ensure_container(
             capsule=capsule,
@@ -422,9 +541,8 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
             gzip=spec.operation.gzip,
             size_limit_bytes=spec.operation.size_limit_bytes,
         )
-    except (MintError, ContainerError, CommandError) as error:
-        (capsule.path / _ERROR_RECORD).write_text(f"{type(error).__name__}: {error}\n")
-        _log.error("%s", error)
+    except (ContainerError, CommandError) as error:
+        _record_error(capsule=capsule, error=error)
         record["exit_code"] = exit_code
     else:
         exit_code = result.exit_code
@@ -437,6 +555,34 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
         provenance["container"] = {**provenance["container"], "key": registered.key, "sha256": registered.sha256}
         _write_description(capsule=capsule, spec=spec, provenance=provenance)
     _write_json(path=capsule.path / _RUN_RECORD, content=record)
+    return exit_code
+
+
+def record_run(claim: Claim, /) -> ExecuteResult:
+    """
+    Commit what a claimed run logged and wrote, whatever its outcome, and push it.
+
+    Parameters
+    ----------
+    claim : Claim
+        The claim (see ``claim_run`` and ``open_claim``), which was run, or could not be.
+
+    Returns
+    -------
+    ExecuteResult
+        The capsule's status after the run, and the exit code to end with.
+
+    """
+    capsule, spec = claim.capsule, claim.spec
+    capsule.logs_directory.mkdir(exist_ok=True)
+    run_record = capsule.path / _RUN_RECORD
+    if not run_record.is_file():
+        # The run stopped before its steps, e.g. at a source that could not be minted.
+        _write_json(
+            path=run_record,
+            content={"host": host_versions(), "backend": backend_environment(), "exit_code": 1},
+        )
+    exit_code = json.loads(run_record.read_text()).get("exit_code", 1)
 
     status = capsule_status(capsule.path)
     # The outputs are committed too, since a failed run removes what its steps that completed wrote.
@@ -449,6 +595,30 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
     _log.info("%s: %s (exit code %d)", spec.name, status, exit_code)
     final_exit_code = 0 if status == "successful" else exit_code or 1
     return ExecuteResult(capsule=capsule, outcome=status, exit_code=final_exit_code)
+
+
+def complete_run(claim: Claim, /) -> ExecuteResult:
+    """
+    Mint the sources of a claimed run, run its operation, and record it.
+
+    Parameters
+    ----------
+    claim : Claim
+        The claim (see ``claim_run``).
+
+    Returns
+    -------
+    ExecuteResult
+        The capsule's status after the run, and the exit code to end with.
+
+    """
+    try:
+        mint_sources(claim)
+    except (MintError, CommandError):
+        # The reason is kept in the capsule's logs, which the record commits.
+        return record_run(claim)
+    run_claimed(claim)
+    return record_run(claim)
 
 
 def execute(
