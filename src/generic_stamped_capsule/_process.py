@@ -1,5 +1,6 @@
 """Run the host's tools: git, git-annex, DataLad, duct and Apptainer."""
 
+import collections.abc
 import logging
 import os
 import pathlib
@@ -10,6 +11,7 @@ import sys
 
 __all__ = [
     "CommandError",
+    "remove_paths",
     "remove_tree",
     "run",
     "tool_environment",
@@ -114,3 +116,23 @@ def remove_tree(directory: pathlib.Path, /) -> None:
     for parent, _, _ in os.walk(directory):
         os.chmod(parent, stat.S_IRWXU)  # noqa: PTH101
     shutil.rmtree(directory)
+
+
+def remove_paths(*, root: pathlib.Path, paths: collections.abc.Iterable[str]) -> None:
+    """
+    Remove paths under a directory, and the directories that held nothing else.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The directory, which is never removed.
+    paths : iterable of str
+        The paths, relative to it: files or directories.
+
+    """
+    for path in paths:
+        remove_tree(root / path)
+        directory = (root / path).parent
+        while directory != root and root in directory.parents and directory.is_dir() and not any(directory.iterdir()):
+            directory.rmdir()
+            directory = directory.parent

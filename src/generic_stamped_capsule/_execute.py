@@ -48,7 +48,7 @@ from ._git import checkout_branch, commit, ensure_annex, push, push_annex
 from ._manifest import ManifestFile
 from ._memory import memory_limit_bytes
 from ._mint import MintError
-from ._process import CommandError, remove_tree
+from ._process import CommandError, remove_paths, remove_tree
 from ._run import RunResult, run_steps
 from ._source import SourcePlan, mint_source, needs_minting, plan_source, source_provenance, write_manifest
 from ._spec import SPEC_FILE_NAME, Spec, SpecError
@@ -209,8 +209,7 @@ def _write_description(*, capsule: Capsule, spec: Spec, provenance: dict) -> Non
 def _form(*, capsule: Capsule, spec: Spec, plans: list[SourcePlan], identity: str, now: datetime.datetime) -> dict:
     # Only what a run writes is replaced. The capsule's history stays, and so do its sources and
     # the registration of its image.
-    for path in (LOGS, *spec.operation.outputs):
-        remove_tree(capsule.path / path)
+    remove_paths(root=capsule.path, paths=[LOGS, *spec.operation.outputs])
     capsule.code_directory.mkdir(exist_ok=True)
     for child in capsule.code_directory.iterdir():
         if child.name != ENVIRONMENTS:

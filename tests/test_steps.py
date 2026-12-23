@@ -252,3 +252,20 @@ outputs = ["derivatives/big.txt"]
         assert error in (capsule / "logs" / "error.txt").read_text()
         assert git(capsule, "ls-files", "derivatives") == ""
     assert git(capsule, "status", "--porcelain") == ""
+
+
+def test_claiming_a_run_again_removes_what_the_last_one_wrote(
+    tmp_path: pathlib.Path,
+    file_server: FileServer,
+    image: pathlib.Path,
+) -> None:
+    spec = _write_spec(directory=tmp_path / "operation", file_server=file_server, image=image, run=STEPS)
+    capsule = generic_stamped_capsule.execute(spec=spec, path=tmp_path / "capsule").capsule.path
+
+    claim = generic_stamped_capsule.claim_run(spec=spec, path=capsule, force=True)
+
+    assert claim is not None
+    # Each file the run wrote is removed, and so is the directory that held only them.
+    assert not (capsule / "derivatives").exists()
+    assert git(capsule, "ls-files", "derivatives") == ""
+    assert generic_stamped_capsule.capsule_status(capsule) == "stalled"

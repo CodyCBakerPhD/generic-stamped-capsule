@@ -47,7 +47,7 @@ import typing
 from ._capsule import LOGS, Capsule
 from ._compress import GZIP_SUFFIX
 from ._memory import GIB, MemoryUsage, memory_cap
-from ._process import remove_tree, run, tool_environment
+from ._process import remove_paths, run, tool_environment
 from ._spec import SINGLE_STEP_NAME, Step
 from ._stream import FUSE_LOG_VARIABLE
 
@@ -204,12 +204,8 @@ def _stop(process: subprocess.Popen, /) -> None:
 def _discard_outputs(*, capsule: Capsule, outputs: collections.abc.Iterable[str]) -> None:
     # What a step wrote under logs/ is kept with the run's other logs.
     for output in (output for output in outputs if output.split("/", 1)[0] != LOGS):
-        remove_tree(capsule.path / output)
         # Nor are the directories that only held them, which the launcher made for them.
-        directory = (capsule.path / output).parent
-        while directory != capsule.path and directory.is_dir() and not any(directory.iterdir()):
-            directory.rmdir()
-            directory = directory.parent
+        remove_paths(root=capsule.path, paths=[output])
         # Results of an earlier run that the branch still tracks are no longer the capsule's.
         run(
             command=["git", "rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", output],
@@ -607,8 +603,7 @@ def run_steps(
     """
     outputs = list(dict.fromkeys([output for step in steps for output in step.outputs]))
     outputs += [f"{path}{GZIP_SUFFIX}" for path in gzip if f"{path}{GZIP_SUFFIX}" not in outputs]
-    for output in outputs:
-        remove_tree(capsule.path / output)
+    remove_paths(root=capsule.path, paths=outputs)
     (capsule.path / LOGS).mkdir(exist_ok=True)
 
     started_at = datetime.datetime.now(tz=datetime.UTC)
