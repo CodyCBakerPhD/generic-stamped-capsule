@@ -1,0 +1,16 @@
+# Dependabot opens a pull request when a pinned action has a newer release, and the Tests workflow
+# runs on it. pre-commit.ci keeps the hooks of .pre-commit-config.yaml current.
+#
+# Not covered, since Dependabot does not read it: the Apptainer version in scripts/setup_host.sh.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns:
+          - "*"

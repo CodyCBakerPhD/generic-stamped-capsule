@@ -1,0 +1,54 @@
+# The job of DANDI Validations for one Dandiset, as a specification.
+#
+# What dandi-validations rendered into every capsule as code/submit.sh, code/run.sh and
+# code/run_steps.py (about 630 lines) is here this specification and summarize.py: which
+# Dandiset, which image, and the steps. Minting the Dandiset from its manifest, validating it,
+# summarizing the results and gzipping them are each a recorded run, and each takes what the one
+# before it wrote as its --input.
+#
+#   generic-stamped-capsule execute examples/dandi-validate/capsule.toml --capsule /tmp/000628
+#
+# The Tests workflow does not run this example, whose image is on GHCR.
+
+[capsule]
+name = "dandi+validate"
+description = "dandi validate of Dandiset 000628 (draft)"
+
+[[sources]]
+name = "000628"
+manifest = "https://dandiarchive.s3.amazonaws.com/dandisets/000628/draft/assets.jsonld"
+format = "dandi"
+url = "https://dandiarchive.org/dandiset/000628/draft"
+version = "draft"
+# `dandi validate` finds a Dandiset's root by its dandiset.yaml, which the manifest does not list.
+files = [{ path = "dandiset.yaml", url = "https://dandiarchive.s3.amazonaws.com/dandisets/000628/draft/dandiset.yaml" }]
+
+[container]
+name = "dandi-validation"
+image = "oras://ghcr.io/dandi-validations/dandi-validation:sif-d0.82.0s0.14.0n0.7.2p4.2.0h6.2.0b3.1.1"
+
+[run]
+code = ["summarize.py"]
+timeout = 330
+# The command reads plain files through the mount, as it would read downloaded ones. DANDI
+# Validations itself runs `dandi validate --missing-file-content=stream` with `stream = "adapter"`
+# and `fetch = ["sourcedata/000628/dandiset.yaml"]`, which is several times faster (see the README).
+# The results are read on GitHub, and downloaded gzipped, which GitHub serves as they are.
+gzip = ["derivatives/validation.jsonl"]
+# GitHub refuses any file over 100 MiB.
+size_limit = 104857600
+
+[[steps]]
+name = "validate"
+command = ["dandi", "validate", "--min-severity", "INFO", "--format", "json_lines", "--output", "derivatives/validation.jsonl", "sourcedata/000628"]
+outputs = ["derivatives/validation.jsonl"]
+# `dandi validate` exits 1 whenever it reports an error, which is still a completed validation. It
+# writes --output only once every file has been validated, so that file is what marks completion.
+exit_codes = [0, 1]
+creates = ["derivatives/validation.jsonl"]
+
+[[steps]]
+name = "summarize"
+command = ["python", "code/summarize.py", "derivatives/validation.jsonl", "derivatives/validation_summary.txt"]
+inputs = ["derivatives/validation.jsonl"]
+outputs = ["derivatives/validation_summary.txt"]
