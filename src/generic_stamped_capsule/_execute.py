@@ -8,7 +8,8 @@ Take a capsule through one run of its specification: form, claim, mint, run and 
 2. **Claim.** That is committed, with a marker of who runs it, and pushed, so that a run that
    never reports back reads as stalled.
 3. **Mint.** Each source whose manifest changed is minted from it (see ``_mint``).
-4. **Run.** The operation runs in its image over the sources (see ``_run``).
+4. **Run.** The operation's steps run in its image over the sources, each a recorded run of its
+   own (see ``_run``).
 5. **Record.** The run's logs are committed, whatever its outcome, and pushed.
 
 ``claim_run`` does the first two and ``complete_run`` the rest, so that a consumer can act on a
@@ -48,7 +49,7 @@ from ._manifest import ManifestFile
 from ._memory import memory_limit_bytes
 from ._mint import MintError
 from ._process import CommandError, remove_tree
-from ._run import run_operation
+from ._run import RunResult, run_steps
 from ._source import SourcePlan, mint_source, needs_minting, plan_source, source_provenance, write_manifest
 from ._spec import SPEC_FILE_NAME, Spec, SpecError
 from ._versions import backend_environment, host_versions
@@ -132,6 +133,20 @@ def _code_files(spec: Spec, /) -> dict[str, pathlib.Path]:
     return files
 
 
+def _steps(spec: Spec, /) -> list[dict]:
+    return [
+        {
+            "name": step.name,
+            "command": step.command,
+            "inputs": list(step.inputs),
+            "outputs": list(step.outputs),
+            "exit_codes": list(step.exit_codes),
+            "creates": list(step.creates),
+        }
+        for step in spec.operation.steps
+    ]
+
+
 def run_identity(*, spec: Spec, plans: list[SourcePlan]) -> str:
     """
     Digest the inputs that identify a run.
@@ -156,11 +171,12 @@ def run_identity(*, spec: Spec, plans: list[SourcePlan]) -> str:
     inputs = {
         "sources": {plan.source.name: plan.digest for plan in plans},
         "container": {"image": spec.container.image, "options": list(spec.container.options)},
-        "command": spec.operation.command,
+        "steps": _steps(spec),
         "inputs": spec.inputs,
-        "outputs": list(spec.operation.outputs),
         "stream": spec.operation.stream,
         "fetch": list(spec.operation.fetch),
+        "gzip": list(spec.operation.gzip),
+        "size_limit_bytes": spec.operation.size_limit_bytes,
         "code": {
             destination: hashlib.sha256(source.read_bytes()).hexdigest()
             for destination, source in _code_files(spec).items()
@@ -226,12 +242,13 @@ def _form(*, capsule: Capsule, spec: Spec, plans: list[SourcePlan], identity: st
             "path": Capsule.image_path(spec.container.name),
         },
         "run": {
-            "command": spec.operation.command,
+            "steps": _steps(spec),
             "code": spec.code_paths,
             "inputs": spec.inputs,
-            "outputs": list(spec.operation.outputs),
             "stream": spec.operation.stream,
             "fetch": list(spec.operation.fetch),
+            "gzip": list(spec.operation.gzip),
+            "size_limit_bytes": spec.operation.size_limit_bytes,
             "time_limit_minutes": spec.operation.time_limit_minutes,
         },
     }
@@ -330,6 +347,33 @@ def claim_run(
     )
 
 
+def _time(moment: datetime.datetime, /) -> str:
+    return moment.replace(microsecond=0).isoformat()
+
+
+def _run_record(result: RunResult, /) -> dict:
+    record: dict = {
+        "exit_code": result.exit_code,
+        "stopped": result.stopped,
+        "started_at": _time(result.started_at),
+        "finished_at": _time(result.finished_at),
+        "steps": [
+            {
+                "name": step.name,
+                "exit_code": step.exit_code,
+                "completed": step.completed,
+                "stopped": step.stopped,
+                "started_at": _time(step.started_at),
+                "finished_at": _time(step.finished_at),
+            }
+            for step in result.steps
+        ],
+    }
+    if result.memory is not None:
+        record["memory"] = result.memory
+    return record
+
+
 def complete_run(claim: Claim, /) -> ExecuteResult:
     """
     Mint the sources of a claimed run, run its operation, and record it.
@@ -368,15 +412,16 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
             annex=not mounted,
             fetch=spec.operation.fetch,
         )
-        result = run_operation(
+        result = run_steps(
             capsule=capsule,
             container_name=spec.container.name,
-            command=spec.operation.command,
+            steps=spec.operation.steps,
             inputs=spec.inputs,
-            outputs=list(spec.operation.outputs),
             message=f"{spec.name}: {spec.description}" if spec.description else spec.name,
             time_limit_minutes=spec.operation.time_limit_minutes,
             memory_limit_bytes=claim.memory_limit_bytes,
+            gzip=spec.operation.gzip,
+            size_limit_bytes=spec.operation.size_limit_bytes,
         )
     except (MintError, ContainerError, CommandError) as error:
         (capsule.path / _ERROR_RECORD).write_text(f"{type(error).__name__}: {error}\n")
@@ -384,14 +429,9 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
         record["exit_code"] = exit_code
     else:
         exit_code = result.exit_code
-        record |= {
-            "exit_code": result.exit_code,
-            "stopped": result.stopped,
-            "started_at": result.started_at.replace(microsecond=0).isoformat(),
-            "finished_at": result.finished_at.replace(microsecond=0).isoformat(),
-        }
-        if result.memory is not None:
-            record["memory"] = result.memory
+        record |= _run_record(result)
+        if result.failure is not None:
+            (capsule.path / _ERROR_RECORD).write_text(result.failure + "\n")
     if registered is not None:
         record["image"] = {"key": registered.key, "sha256": registered.sha256}
         provenance = {**claim.provenance}
@@ -400,7 +440,12 @@ def complete_run(claim: Claim, /) -> ExecuteResult:
     _write_json(path=capsule.path / _RUN_RECORD, content=record)
 
     status = capsule_status(capsule.path)
-    commit(root=capsule.path, paths=[LOGS, DATASET_DESCRIPTION], message=f"Record {spec.name} ({status})")
+    # The outputs are committed too, since a failed run removes what its steps that completed wrote.
+    commit(
+        root=capsule.path,
+        paths=[LOGS, DATASET_DESCRIPTION, *spec.operation.outputs],
+        message=f"Record {spec.name} ({status})",
+    )
     _publish(capsule=capsule, remote=claim.push_to)
     _log.info("%s: %s (exit code %d)", spec.name, status, exit_code)
     final_exit_code = 0 if status == "successful" else exit_code or 1

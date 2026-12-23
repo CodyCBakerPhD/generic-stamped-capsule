@@ -83,7 +83,12 @@ def test_a_full_specification_is_read() -> None:
         version="draft",
     )
     assert spec.container.options == ("--cleanenv", "--nv")
-    assert spec.operation.command == ["bash", "code/run.sh", "sourcedata/000628"]
+    (step,) = spec.operation.steps
+    assert step == generic_stamped_capsule.Step(
+        name="run",
+        command=["bash", "code/run.sh", "sourcedata/000628"],
+        outputs=("derivatives", "intermediate"),
+    )
     assert spec.operation.time_limit_minutes == 330
     assert spec.operation.outputs == ("derivatives", "intermediate")
     assert spec.directory == pathlib.Path("/operations/validate")
@@ -253,3 +258,87 @@ assets = 12
 def test_what_the_framework_does_not_know_of_a_run_is_refused(addition: str, reported: str) -> None:
     with pytest.raises(generic_stamped_capsule.SpecError, match=reported):
         generic_stamped_capsule.parse_spec(text=MINIMAL + addition + "\n")
+
+
+STEPS = """
+[run]
+code = ["summarize.py"]
+gzip = ["derivatives/results.jsonl"]
+size_limit = 104857600
+
+[[steps]]
+name = "validate"
+command = ["validate", "--output", "derivatives/results.jsonl", "sourcedata/files"]
+outputs = ["derivatives/results.jsonl"]
+exit_codes = [0, 1]
+creates = ["derivatives/results.jsonl"]
+
+[[steps]]
+name = "summarize"
+command = ["python", "code/summarize.py", "derivatives/results.jsonl"]
+inputs = ["derivatives/results.jsonl"]
+"""
+
+
+def test_an_operation_of_several_steps_is_read_in_order() -> None:
+    spec = generic_stamped_capsule.parse_spec(text=CAPSULE + SOURCES + CONTAINER + STEPS)
+
+    assert spec.operation.steps == (
+        generic_stamped_capsule.Step(
+            name="validate",
+            command=["validate", "--output", "derivatives/results.jsonl", "sourcedata/files"],
+            outputs=("derivatives/results.jsonl",),
+            exit_codes=(0, 1),
+            creates=("derivatives/results.jsonl",),
+        ),
+        # A step that names no outputs writes the operation's.
+        generic_stamped_capsule.Step(
+            name="summarize",
+            command=["python", "code/summarize.py", "derivatives/results.jsonl"],
+            inputs=("derivatives/results.jsonl",),
+            outputs=("derivatives",),
+        ),
+    )
+    assert spec.operation.gzip == ("derivatives/results.jsonl",)
+    assert spec.operation.size_limit_bytes == 104857600
+    assert spec.operation.outputs == ("derivatives/results.jsonl", "derivatives", "derivatives/results.jsonl.gz")
+    assert spec.inputs == ["code/summarize.py", "sourcedata/files"]
+
+
+def test_steps_that_share_nothing_need_no_run_table() -> None:
+    steps = '\n[[steps]]\nname = "count"\ncommand = "ls sourcedata/files | wc -l > derivatives/count.txt"\n'
+
+    spec = generic_stamped_capsule.parse_spec(text=CAPSULE + SOURCES + CONTAINER + steps)
+
+    assert [step.name for step in spec.operation.steps] == ["count"]
+    assert spec.operation.steps[0].outputs == ("derivatives",)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "reported"),
+    [
+        ('name = "summarize"', 'name = "validate"', "name of its own"),
+        ('name = "summarize"', 'name = "sum marize"', r"\[\[steps\]\] 2 name"),
+        ("exit_codes = [0, 1]", "exit_codes = [0, 256]", "exit codes, from 0 to 255"),
+        ("exit_codes = [0, 1]", "exit_codes = []", "exit codes"),
+        ("exit_codes = [0, 1]", "exit_codes = [true]", "exit codes"),
+        ('creates = ["derivatives/results.jsonl"]', 'creates = ["/tmp/results.jsonl"]', "inside the capsule"),
+        ('inputs = ["derivatives/results.jsonl"]', 'input = ["derivatives/results.jsonl"]', "unknown keys"),
+        ("size_limit = 104857600", 'size_limit = "100MiB"', "number of bytes"),
+        ('gzip = ["derivatives/results.jsonl"]', 'gzip = ["../results.jsonl"]', "inside the capsule"),
+        ("[run]\n", '[run]\ncommand = "true"\n', "not both"),
+    ],
+)
+def test_a_step_that_does_not_say_what_it_runs_is_refused(old: str, new: str, reported: str) -> None:
+    text = CAPSULE + SOURCES + CONTAINER + STEPS
+    assert old in text
+
+    with pytest.raises(generic_stamped_capsule.SpecError, match=reported):
+        generic_stamped_capsule.parse_spec(text=text.replace(old, new))
+
+
+def test_steps_that_write_only_logs_are_refused() -> None:
+    steps = '\n[[steps]]\nname = "versions"\ncommand = "env > logs/env.txt"\noutputs = ["logs/env.txt"]\n'
+
+    with pytest.raises(generic_stamped_capsule.SpecError, match="besides logs"):
+        generic_stamped_capsule.parse_spec(text=CAPSULE + SOURCES + CONTAINER + steps)

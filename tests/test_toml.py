@@ -44,7 +44,7 @@ def test_what_is_written_is_a_specification() -> None:
 
     assert spec.name == "dandi+validate"
     assert spec.sources[0].files[0].path == "dandiset.yaml"
-    assert spec.operation.command == ["bash", "code/validate.sh", "{braces}"]
+    assert spec.operation.steps[0].command == ["bash", "code/validate.sh", "{braces}"]
     assert spec.dataset_description["DandiValidations"]["validator_versions"]["bids-validator-deno"] == "3.1.1"
 
 

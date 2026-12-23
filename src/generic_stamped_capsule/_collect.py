@@ -24,6 +24,7 @@ import typing
 from collections.abc import Callable, Iterable, Sequence
 
 from ._capsule import LOGS, NAME_RE, capsule_status, read_provenance
+from ._run import run_usage
 
 __all__ = [
     "SUMMARY_COLUMNS",
@@ -65,8 +66,8 @@ SUMMARY_COLUMNS: dict[str, str] = {
     "stopped": "Whether the operation was stopped at its time limit.",
     "started_at": "When the operation started (UTC).",
     "finished_at": "When the operation finished (UTC).",
-    "wall_clock_seconds": "Wall-clock time of `datalad containers-run`, measured by duct.",
-    "peak_rss_bytes": "Peak resident memory of the run's process tree, measured by duct.",
+    "wall_clock_seconds": "Wall-clock time of the run's steps, each a `datalad containers-run`, measured by duct.",
+    "peak_rss_bytes": "Peak resident memory of the process tree of any of the run's steps, measured by duct.",
 }
 
 
@@ -419,9 +420,8 @@ def capsule_summary(capsule_directory: pathlib.Path, location: CapsuleLocation |
     """
     provenance = read_provenance(capsule_directory)
     run = _read_json(capsule_directory / LOGS / "run.json")
-    duct_summary = _read_json(capsule_directory / LOGS / "duct_info.json").get("execution_summary") or {}
+    usage = run_usage(capsule_directory)
     sources = provenance.get("sources") or []
-    wall_clock_time = duct_summary.get("wall_clock_time")
     return {
         "url": location.url if location else None,
         "branch": location.branch if location else None,
@@ -440,8 +440,8 @@ def capsule_summary(capsule_directory: pathlib.Path, location: CapsuleLocation |
         "stopped": run.get("stopped"),
         "started_at": run.get("started_at"),
         "finished_at": run.get("finished_at"),
-        "wall_clock_seconds": round(float(wall_clock_time), 1) if wall_clock_time is not None else None,
-        "peak_rss_bytes": duct_summary.get("peak_rss"),
+        "wall_clock_seconds": usage["wall_clock_seconds"],
+        "peak_rss_bytes": usage["peak_rss_bytes"],
     }
 
 

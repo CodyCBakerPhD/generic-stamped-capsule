@@ -101,6 +101,9 @@ ignore-one-line-docstrings = true
 [tool.ruff.lint.per-file-ignores]
 # The command-line interface prints its results
 "src/generic_stamped_capsule/_cli.py" = ["T201"]
+# An example's code is a script that a capsule runs, not a module of a package. It may import what
+# a tool keeps private (dandi's summary of its results).
+"examples/**/*.py" = ["INP001", "PLC2701"]
 # Tests rely on `assert` (S101), commonly access private members (SLF001),
 # and omit per-module, per-function and per-package docstrings (D100, D103, D104)
 "tests/**/*.py" = [

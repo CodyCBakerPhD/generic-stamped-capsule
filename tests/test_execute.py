@@ -113,27 +113,37 @@ def test_a_run_leaves_its_provenance_and_its_logs(
     provenance = generic_stamped_capsule.read_provenance(capsule)
     assert provenance["name"] == "checksums"
     assert provenance["framework_version"] == generic_stamped_capsule.framework_version()
-    assert provenance["run"]["command"] == CHECKSUMS
+    assert provenance["run"]["steps"] == [
+        {
+            "name": "run",
+            "command": CHECKSUMS,
+            "inputs": [],
+            "outputs": ["derivatives"],
+            "exit_codes": [0],
+            "creates": [],
+        },
+    ]
     assert provenance["sources"][0]["number_of_files"] == len(file_server.files)
     assert provenance["container"]["sha256"] == hashlib.sha256(image.read_bytes()).hexdigest()
-    logs = {path.name for path in (capsule / "logs").iterdir()}
+    logs = {str(path.relative_to(capsule / "logs")) for path in (capsule / "logs").rglob("*") if path.is_file()}
     assert logs == {
-        "duct_info.json",
-        "duct_usage.jsonl",
-        "duct_stdout",
-        "duct_stderr",
+        "run/duct_info.json",
+        "run/duct_usage.jsonl",
+        "run/duct_stdout",
+        "run/duct_stderr",
         "fuse.log",
         "run.json",
         "run.log",
         "source-files.log",
     }
     # What the mount logs is kept apart from what the operation prints.
-    assert "fusefs" not in (capsule / "logs" / "duct_stderr").read_text()
+    assert "fusefs" not in (capsule / "logs" / "run" / "duct_stderr").read_text()
     assert "fusefs(ok)" in (capsule / "logs" / "fuse.log").read_text()
     run = json.loads((capsule / "logs" / "run.json").read_text())
     assert (run["exit_code"], run["stopped"]) == (0, False)
     assert run["host"]["datalad-fuse"] is not None
-    assert json.loads((capsule / "logs" / "duct_info.json").read_text())["execution_summary"]["exit_code"] == 0
+    assert json.loads((capsule / "logs" / "run" / "duct_info.json").read_text())["execution_summary"]["exit_code"] == 0
+    assert [(step["name"], step["exit_code"], step["completed"]) for step in run["steps"]] == [("run", 0, True)]
 
 
 def test_a_capsule_that_already_ran_on_the_same_inputs_is_left_alone(
@@ -177,8 +187,9 @@ def test_a_failed_operation_keeps_its_logs_and_no_results(
     assert (result.outcome, result.exit_code) == ("failed", 3)
     assert not (capsule / "derivatives").exists()
     assert git(capsule, "ls-files", "derivatives") == ""
-    assert "broken\n" in (capsule / "logs" / "duct_stderr").read_text()
+    assert "broken\n" in (capsule / "logs" / "run" / "duct_stderr").read_text()
     assert "[DATALAD RUNCMD]" in (capsule / "logs" / "failed_run_record.txt").read_text()
+    assert (capsule / "logs" / "error.txt").read_text() == "run exited with 3, which is not one of [0].\n"
     assert json.loads((capsule / "logs" / "run.json").read_text())["exit_code"] == 3
     assert git(capsule, "log", "-1", "--format=%s").strip() == "Record checksums (failed)"
     assert git(capsule, "status", "--porcelain") == ""

@@ -9,6 +9,7 @@ import sys
 
 from ._capsule import LOGS, CapsuleError, capsule_status, create_capsule, framework_version, open_capsule
 from ._collect import CapsuleLocation, capsule_summary, collect, match_paths, write_table
+from ._compress import SizeLimitError, gzip_file
 from ._container import Container, ContainerError, ensure_container
 from ._execute import execute
 from ._formats import FORMATS, ManifestError
@@ -187,6 +188,21 @@ def _add_recorded_commands(commands: "argparse._SubParsersAction[argparse.Argume
     stream_parser.add_argument("arguments", nargs="+", metavar="COMMAND", help="The command, after `--`.")
     stream_parser.set_defaults(handler=_stream)
 
+    gzip_parser = commands.add_parser(
+        "gzip",
+        help="Write a gzipped copy of files, the same for the same file. This is what the run record of a gzip runs.",
+    )
+    gzip_parser.add_argument(
+        "--limit",
+        dest="size_limit_bytes",
+        type=int,
+        default=None,
+        metavar="BYTES",
+        help="Keep a file over this many bytes gzipped only, and fail for one that is over it even gzipped.",
+    )
+    gzip_parser.add_argument("paths", type=pathlib.Path, nargs="+", metavar="FILE")
+    gzip_parser.set_defaults(handler=_gzip)
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -311,6 +327,14 @@ def _mint(arguments: argparse.Namespace, /) -> int:
     return 0
 
 
+def _gzip(arguments: argparse.Namespace, /) -> int:
+    for path in arguments.paths:
+        result = gzip_file(path=path, size_limit_bytes=arguments.size_limit_bytes)
+        kept = "" if result.kept else f", kept gzipped only, being over {arguments.size_limit_bytes} bytes"
+        print(f"{result.gzipped_path}: {result.size} bytes, {result.gzipped_size} gzipped{kept}")
+    return 0
+
+
 def _stream(arguments: argparse.Namespace, /) -> int:
     return stream(
         image=arguments.image,
@@ -350,6 +374,7 @@ def main(argv: list[str] | None = None, /) -> int:
         MemoryCapError,
         MintError,
         RecordError,
+        SizeLimitError,
         SourceError,
         SpecError,
         StreamError,

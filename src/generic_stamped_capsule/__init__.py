@@ -7,7 +7,8 @@ Its history is made of two kinds of recorded run:
 1. A **source** is minted from a manifest of URLs: every file annexed with its URL, none
    downloaded (``add_source``, ``mint``).
 2. The **operation** runs in its image over the sources, whose content it reads on demand through
-   a datalad-fuse mount (``ensure_container``, ``run_operation``, ``stream``).
+   a datalad-fuse mount (``ensure_container``, ``run_steps``, ``stream``). Each of its steps is a
+   recorded run of its own, and so is the gzip of what they wrote (``gzip_file``).
 
 ``execute`` takes a capsule through one run of a specification (``load_spec``), which is all that
 an operation needs to supply. ``claim_run`` and ``complete_run`` are its two halves, for a consumer
@@ -42,6 +43,7 @@ from ._collect import (
     match_paths,
     write_table,
 )
+from ._compress import GzipResult, SizeLimitError, gzip_file
 from ._container import Container, ContainerError, RegisteredContainer, call_format, ensure_container
 from ._execute import Claim, ExecuteResult, claim_run, complete_run, execute, run_identity
 from ._formats import FORMATS, Format, Manifest, ManifestError, Unsupported, read_manifest
@@ -59,7 +61,16 @@ from ._records import (
     record_as_object,
     records_digest,
 )
-from ._run import TIMEOUT_EXIT_CODE, RunResult, format_command, run_operation
+from ._run import (
+    TIMEOUT_EXIT_CODE,
+    RunResult,
+    RunUsage,
+    StepResult,
+    format_command,
+    run_operation,
+    run_steps,
+    run_usage,
+)
 from ._source import (
     Source,
     SourceError,
@@ -71,7 +82,7 @@ from ._source import (
     source_provenance,
     write_manifest,
 )
-from ._spec import STREAM_MODES, Operation, Spec, SpecError, load_spec, parse_spec
+from ._spec import STREAM_MODES, Operation, Spec, SpecError, Step, load_spec, parse_spec
 from ._stream import APPTAINER_OPTIONS_VARIABLE, StreamError, stream
 from ._toml import TomlError, format_toml
 from ._versions import backend_environment, host_versions
@@ -95,6 +106,7 @@ __all__ = [
     "ContainerError",
     "ExecuteResult",
     "Format",
+    "GzipResult",
     "IncompleteCollectionError",
     "Manifest",
     "ManifestError",
@@ -109,11 +121,15 @@ __all__ = [
     "RecordError",
     "RegisteredContainer",
     "RunResult",
+    "RunUsage",
+    "SizeLimitError",
     "Source",
     "SourceError",
     "SourcePlan",
     "Spec",
     "SpecError",
+    "Step",
+    "StepResult",
     "StreamError",
     "TomlError",
     "Unsupported",
@@ -136,6 +152,7 @@ __all__ = [
     "format_command",
     "format_toml",
     "framework_version",
+    "gzip_file",
     "host_versions",
     "list_capsules",
     "load_manifest",
@@ -160,6 +177,8 @@ __all__ = [
     "records_digest",
     "run_identity",
     "run_operation",
+    "run_steps",
+    "run_usage",
     "source_provenance",
     "stream",
     "write_manifest",

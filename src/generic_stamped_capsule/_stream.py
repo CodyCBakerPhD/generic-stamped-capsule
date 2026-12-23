@@ -19,8 +19,12 @@ itself, with git-annex and datalad-fuse's adapter in its image, as ``dandi valid
 configuration of its own for that.
 
 The rest of the capsule is bound as it is, writable, which is where the command writes its results.
-``datalad run`` fills ``{outputs}`` with the directories that the run declares, which the launcher
-makes before the command starts.
+``datalad run`` fills ``{outputs}`` with what the run declares it writes. The launcher makes each
+directory, and the directory of each file (an output whose name has a suffix), before the command
+starts.
+
+Apptainer binds the host's home directory, so the image's Python would also import what the host's
+user installed there. The launcher keeps it from doing so (``PYTHONNOUSERSITE``).
 """
 
 import collections.abc
@@ -59,6 +63,8 @@ FUSE_LOG_VARIABLE = "GENERIC_STAMPED_CAPSULE_FUSE_LOG"
 _MOUNT_TIMEOUT_SECONDS = 120
 _UNMOUNT_TIMEOUT_SECONDS = 30
 _UNMOUNT_TOOLS = ("fusermount3", "fusermount")
+# Apptainer passes what is named this way into the container, whatever --cleanenv removes.
+_APPTAINER_ENVIRONMENT_PREFIX = "APPTAINERENV_"
 
 
 class StreamError(RuntimeError):
@@ -143,8 +149,7 @@ def _annex_access(root: pathlib.Path, /) -> tuple[list[str], dict[str, str]]:
     environment = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_COUNT": str(len(settings))}
     for index, (name, value) in enumerate(settings.items()):
         environment |= {f"GIT_CONFIG_KEY_{index}": name, f"GIT_CONFIG_VALUE_{index}": value}
-    # Apptainer passes what is named this way into the container, whatever --cleanenv removes.
-    return binds, {f"APPTAINERENV_{name}": value for name, value in environment.items()}
+    return binds, {f"{_APPTAINER_ENVIRONMENT_PREFIX}{name}": value for name, value in environment.items()}
 
 
 def _run_relaying_signals(*, command: list[str], environment: dict[str, str]) -> int:
@@ -189,8 +194,8 @@ def stream(
     command : list[str]
         The command and its arguments, as the image is to run them.
     outputs : list[str] or None, default=None
-        The directories that the command writes into, relative to the working directory, which
-        are made if they do not exist.
+        What the command writes, relative to the working directory: directories, which are made
+        if they do not exist, or files, whose names have a suffix, whose directories are.
     annex : bool, default=False
         Whether the command reads annexed files itself, with git-annex and datalad-fuse's adapter
         in the image. It is then given the capsule's git directory, also when the capsule is a
@@ -214,18 +219,20 @@ def stream(
         message = f"Apptainer cannot bind {root}, whose path holds a colon or a comma."
         raise StreamError(message)
     for output in outputs or []:
-        directory = (working_directory / output).resolve()
-        if root not in directory.parents:
+        output_path = (working_directory / output).resolve()
+        if root not in output_path.parents:
             message = f"The output {output} is not inside the capsule {root}."
             raise StreamError(message)
+        directory = output_path.parent if output_path.suffix else output_path
         directory.mkdir(parents=True, exist_ok=True)
     streamed = [path for path in paths if (root / path).is_dir()]
     machine_options = shlex.split(os.environ.get(APPTAINER_OPTIONS_VARIABLE, ""))
     binds = ["--bind", f"{root}:{root}"]
-    environment: dict[str, str] = {}
+    environment = {f"{_APPTAINER_ENVIRONMENT_PREFIX}PYTHONNOUSERSITE": "1"}
     if annex:
-        annex_binds, environment = _annex_access(root)
+        annex_binds, annex_environment = _annex_access(root)
         binds += annex_binds
+        environment |= annex_environment
 
     with contextlib.ExitStack() as stack:
         if streamed:

@@ -123,16 +123,38 @@ Running it again does nothing, since the capsule already ran on the same inputs.
 | `[container] name` | What the capsule registers the image as. |
 | `[container] image` | What Apptainer pulls (`oras://`, `docker://`, `https://`, ...), or the path of a SIF file. |
 | `[container] options` | The options for `apptainer exec`. `["--cleanenv"]` when not given. |
-| `[run] command` | A shell script for the image's `sh` (a string), or a command and its arguments to run without a shell (a list). |
+| `[run] command` | A shell script for the image's `sh` (a string), or a command and its arguments to run without a shell (a list). An operation of one step, named `run`. |
 | `[run] code` | Files beside the specification to copy into the capsule's `code/`, each recorded as an input. |
-| `[run] inputs` | What the run records as its inputs. Every source and every file of `code` when not given. |
-| `[run] outputs` | The directories the command writes into. `["derivatives"]` when not given. Each is emptied and made before a run. |
-| `[run] timeout` | Stop the run after this many minutes. |
+| `[run] inputs` | What every step records as its inputs. Every source and every file of `code` when not given. |
+| `[run] outputs` | What a step writes when it does not say. `["derivatives"]` when not given. |
+| `[run] timeout` | Stop the run after this many minutes over all its steps. |
 | `[run] stream` | Who streams the sources: `mount` (the default) or `adapter`. |
 | `[run] fetch` | Files of the capsule that the command needs whole on disk, which DataLad downloads before a run. |
+| `[run] gzip` | Files that the steps write, of which a gzipped copy is written beside each, the same for the same file. |
+| `[run] size_limit` | The largest file a run may leave, in bytes, such as GitHub's 100 MiB. A larger file that is gzipped is kept gzipped only. Any other fails the run. |
+| `[[steps]] name` | What a step is called, which names its logs, `logs/{name}/`. In place of `[run] command`, an operation's steps run in order. |
+| `[[steps]] command` | What the step runs, as `[run] command` is. |
+| `[[steps]] inputs` | What it reads besides what every step reads, such as what an earlier step wrote. |
+| `[[steps]] outputs` | What it writes: directories, or files, whose names have a suffix. Its record commits them. |
+| `[[steps]] exit_codes` | The exit codes that mean it completed. `[0]` when not given. |
+| `[[steps]] creates` | Files that it must have written to count as completed, whatever its exit code. |
 | `[dataset_description]` | What the consumer adds to the capsule's `dataset_description.json`, such as provenance under a key of its own. Its `GeneratedBy` and `SourceDatasets` are added to the framework's. |
 
 The command runs in the capsule's directory, so it names what it reads and writes relative to it.
+
+### An operation of several steps
+
+An operation whose steps are unlike each other, such as a validation and a summary of its results, names each in a `[[steps]]` table.
+Each is then a recorded run of its own, with its own duct records in `logs/{name}/`, and its code is a small script under `code/`, or no script at all.
+What a shell script would otherwise do around them is the framework's:
+
+- **Exit codes.** A tool that exits 1 when it reports an error, as `dandi validate` does, completed all the same. With `exit_codes = [0, 1]`, its step is committed from the run record that DataLad leaves for a command that exits with another code than 0. The record keeps the exit code, which `datalad rerun` then expects.
+- **Completion.** `creates` names what a step must have written, such as the results that a tool writes only once it has gone through every file.
+- **Failure.** The first step that does not complete fails the run. What the steps before it wrote is removed, but for their logs, and their records stay in the capsule's history.
+- **Large results.** `gzip` writes a gzipped copy of each file it names, as a run of its own (`generic-stamped-capsule gzip`), once every step completed. With `size_limit`, a file over the limit is kept gzipped only, and one that is over it even gzipped fails the run, rather than the push.
+- **The image's Python.** Apptainer binds the host's home directory, so the image's Python would also import what the host's user installed there. The launcher keeps it from doing so.
+
+[`examples/dandi-validate`](examples/dandi-validate) is a validation, a summary of its results by a script of a dozen lines, and a gzipped copy of them, in three steps.
 
 ## Manifests
 
@@ -172,7 +194,7 @@ A manifest that was read from a file has no such URL, so it is kept in git.
 │   ├── {source}.files.jsonl  ← more files of the source, which its manifest does not list
 │   └── {source}/             ← the source: every file annexed with its URL, none downloaded
 ├── derivatives/              ← what the operation wrote (only for a completed run)
-└── logs/                     ← run.json, run.log, fuse.log, duct_*, source-{source}.log
+└── logs/                     ← run.json, run.log, fuse.log, {step}/duct_*, source-{source}.log
 ```
 
 The layout is the one DANDI Compute and DANDI Validations already share: a BIDS study dataset, whose directories are all ones that BIDS names.
@@ -184,7 +206,7 @@ The layout is the one DANDI Compute and DANDI Validations already share: a BIDS 
 - **Logs** hold duct's records of resource use, everything the run printed, what the mount logged, and `run.json`: the exit code, the times, the versions of the host's tools, and the GitHub Actions or SLURM job it ran in.
 - **Only the image and the sources are annexed.** Everything else is in git, so it can be read where the capsule is hosted.
 
-## The two recorded commands
+## The recorded commands
 
 Each run record holds a command of this framework, which `datalad rerun` runs again as it was written.
 
@@ -197,7 +219,13 @@ generic-stamped-capsule stream --image code/envs/alpine/image --path=sourcedata 
 
 With `stream = "adapter"`, the second has `--annex` in place of `--path=sourcedata`.
 
-`mint` and `stream` are the two halves of the framework that a clone needs to reproduce a run.
+An operation that gzips what it wrote has a third, which runs on the host:
+
+```
+generic-stamped-capsule gzip --limit 104857600 derivatives/validation.jsonl
+```
+
+`mint`, `stream` and `gzip` are what of the framework a clone needs to reproduce a run.
 The rest (forming, claiming, recording, pushing) only happens the first time.
 
 DataLad fetches a run's inputs before it runs a command, which for a source would download every file.
@@ -289,7 +317,7 @@ Options of `apptainer exec` that belong to a machine rather than to an operation
 
 | Codebase | Today | With this framework |
 | --- | --- | --- |
-| **dandi-validations** | Renders `submit.sh`, `run.sh` and `run_steps.py` (about 630 lines) into every capsule. The run mints the Dandiset inside the image. One run record covers both the minting and the validation. | [`examples/dandi-validate`](examples/dandi-validate): a short specification and the two `dandi validate` calls. Minting and validating are separate records. It keeps what is its own: one repository per Dandiset with a submodule per capsule, the version code of its image, and the dispatch of every Dandiset. |
+| **dandi-validations** | Renders `submit.sh`, `run.sh` and `run_steps.py` (about 630 lines) into every capsule. The run mints the Dandiset inside the image. One run record covers both the minting and the validation. | [`examples/dandi-validate`](examples/dandi-validate): a short specification, whose steps are `dandi validate` and a summary script of a dozen lines. Minting, validating, summarizing and gzipping are separate records. It keeps what is its own: one repository per Dandiset with a submodule per capsule, the version code of its image, and the dispatch of every Dandiset. |
 | **dandi-cache-utils** | Records `datalad containers-run` with Docker, but reads archive bytes with remfile and s3fs inside the operation, so no run record names them. | A first-in-chain cache's archive listing becomes a manifest, which pins what was read. Its batch engine and record store stay its own. |
 | **dandi-compute-core** | No DataLad. Reads a local mirror of the bucket through bind paths, on SLURM, and uploads capsules to a Dandiset. Two submission templates of 212 and 117 lines hold 8 and 6 lines of operation. | A content ID becomes a one-record manifest, and the mirror and its bind paths go away. Its SLURM array dispatch, its requeue handling and its upload to a Dandiset stay its own. |
 | **bids-dandisets/scripts** | Plain git from a cron job, with no run records and no record of the inputs. | The conversion and the validation each become a specification over a `dandi` source. |

@@ -20,6 +20,28 @@ Everything that differs between two operations is in it, and everything else is 
     [run]
     command = "dandi validate --format json_lines --output derivatives/validation.jsonl sourcedata/000628"
 
+An operation of several steps names them in order instead, each a command of its own, which runs
+as a recorded run of its own::
+
+    [run]
+    code = ["summarize.py"]
+    gzip = ["derivatives/validation.jsonl"]
+
+    [[steps]]
+    name = "validate"
+    command = [
+        "dandi", "validate", "--format", "json_lines", "--output", "derivatives/validation.jsonl", "sourcedata/000628",
+    ]
+    outputs = ["derivatives/validation.jsonl"]
+    exit_codes = [0, 1]
+    creates = ["derivatives/validation.jsonl"]
+
+    [[steps]]
+    name = "summarize"
+    command = ["python", "code/summarize.py", "derivatives/validation.jsonl", "derivatives/summary.txt"]
+    inputs = ["derivatives/validation.jsonl"]
+    outputs = ["derivatives/summary.txt"]
+
 A capsule keeps the specification of its latest run as ``code/capsule.toml``.
 """
 
@@ -28,17 +50,19 @@ import pathlib
 import tomllib
 import typing
 
-from ._capsule import CODE, DERIVATIVES, FRAMEWORK_DESCRIPTION_KEYS, NAME_RE, Capsule
+from ._capsule import CODE, DERIVATIVES, FRAMEWORK_DESCRIPTION_KEYS, LOGS, NAME_RE, Capsule
 from ._container import Container, ContainerError
 from ._records import RecordError, parse_record
 from ._source import Source, SourceError
 
 __all__ = [
+    "SINGLE_STEP_NAME",
     "SPEC_FILE_NAME",
     "STREAM_MODES",
     "Operation",
     "Spec",
     "SpecError",
+    "Step",
     "load_spec",
     "parse_spec",
 ]
@@ -47,8 +71,12 @@ SPEC_FILE_NAME = "capsule.toml"
 _CAPSULE_KEYS = {"name", "description"}
 _SOURCE_KEYS = {"name", "manifest", "format", "unsupported", "url", "version", "files"}
 _CONTAINER_KEYS = {"name", "image", "options"}
-_RUN_KEYS = {"command", "code", "inputs", "outputs", "timeout", "stream", "fetch"}
-_TABLES = {"capsule", "sources", "container", "run", "dataset_description"}
+_RUN_KEYS = {"command", "code", "inputs", "outputs", "timeout", "stream", "fetch", "gzip", "size_limit"}
+_STEP_KEYS = {"name", "command", "inputs", "outputs", "exit_codes", "creates"}
+_TABLES = {"capsule", "sources", "container", "run", "steps", "dataset_description"}
+# The name of the one step of an operation that [run] command describes.
+SINGLE_STEP_NAME = "run"
+_GZIP_SUFFIX = ".gz"
 _LISTS_OF_TABLES = ("GeneratedBy", "SourceDatasets")
 
 StreamMode = typing.Literal["mount", "adapter"]
@@ -60,26 +88,56 @@ class SpecError(ValueError):
 
 
 @dataclasses.dataclass(frozen=True)
-class Operation:
+class Step:
     """
-    Describe what a capsule runs.
+    Describe one step of an operation, which runs in the image as a recorded run of its own.
 
     Attributes
     ----------
+    name : str
+        What the step is called, which names the directory of its logs, ``logs/{name}/``.
     command : str or list[str]
         A shell script for the image's ``sh``, or a command and its arguments to run without a shell.
         It runs in the capsule's directory, so it names its inputs and outputs relative to it.
+    inputs : tuple[str, ...]
+        What it reads besides the operation's inputs, relative to the capsule, such as what an
+        earlier step wrote.
+    outputs : tuple[str, ...]
+        What it writes, relative to the capsule: directories, or files, whose names have a suffix.
+        Its record commits them. A step without outputs leaves no record of its own.
+    exit_codes : tuple[int, ...]
+        The exit codes that mean the step completed, such as 1 for a validator that exits 1 when
+        it reports an error. Its record keeps the exit code, which ``datalad rerun`` then expects.
+    creates : tuple[str, ...]
+        Files that the step must have written to count as completed, whatever its exit code.
+
+    """
+
+    name: str
+    command: str | list[str]
+    inputs: tuple[str, ...] = ()
+    outputs: tuple[str, ...] = (DERIVATIVES,)
+    exit_codes: tuple[int, ...] = (0,)
+    creates: tuple[str, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class Operation:
+    """
+    Describe what a capsule runs: its steps, in order, and what they share.
+
+    Attributes
+    ----------
+    steps : tuple[Step, ...]
+        The steps, which run in this order. The first that does not complete fails the run.
     code : tuple[str, ...]
         Files to copy into the capsule's ``code/``, relative to the specification, each of which
-        the run records as an input.
+        every step records as an input.
     inputs : tuple[str, ...] or None
-        What the command reads, relative to the capsule, if not every source and every file of
+        What every step reads, relative to the capsule, if not every source and every file of
         ``code``.
-    outputs : tuple[str, ...]
-        The directories that the command writes into, relative to the capsule. Each is emptied and
-        made before a run.
     time_limit_minutes : float
-        Stop the run after this many minutes (0 for no limit).
+        Stop the run after this many minutes over all its steps (0 for no limit).
     stream : {"mount", "adapter"}
         Who streams the content of the sources. With ``mount``, the host mounts the capsule with
         datalad-fuse, so the command reads plain files and the image needs nothing. With
@@ -89,16 +147,39 @@ class Operation:
         Files of the capsule whose whole content the command needs on disk, relative to the
         capsule, which DataLad downloads before each run. A file that a tool only looks for, such
         as a Dandiset's ``dandiset.yaml``, is one.
+    gzip : tuple[str, ...]
+        Files that the steps write, of which a gzipped copy is written beside each, as a recorded
+        run of its own once every step completed. The copy holds neither a name nor a time, so the
+        same file always gives the same copy.
+    size_limit_bytes : int or None
+        The largest file that a run may leave, such as the 100 MiB that GitHub takes. A larger file
+        with a gzipped copy under it is kept gzipped only. Any other fails the run.
 
     """
 
-    command: str | list[str]
+    steps: tuple[Step, ...]
     code: tuple[str, ...] = ()
     inputs: tuple[str, ...] | None = None
-    outputs: tuple[str, ...] = (DERIVATIVES,)
     time_limit_minutes: float = 0
     stream: StreamMode = "mount"
     fetch: tuple[str, ...] = ()
+    gzip: tuple[str, ...] = ()
+    size_limit_bytes: int | None = None
+
+    @property
+    def outputs(self) -> tuple[str, ...]:
+        """
+        List everything that the run writes besides its logs.
+
+        Returns
+        -------
+        tuple[str, ...]
+            The outputs of every step, and the gzipped copies, each once.
+
+        """
+        written = [output for step in self.steps for output in step.outputs]
+        written += [f"{path}{_GZIP_SUFFIX}" for path in self.gzip]
+        return tuple(dict.fromkeys(written))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -204,13 +285,80 @@ def _capsule_paths(*, value: object, where: str) -> tuple[str, ...]:
     return paths
 
 
-def _operation(table: dict, /) -> Operation:
-    command = table["command"]
-    is_script = isinstance(command, str) and bool(command.strip())
-    is_arguments = isinstance(command, list) and bool(command) and all(isinstance(word, str) for word in command)
+def _command(*, value: object, where: str) -> str | list[str]:
+    is_script = isinstance(value, str) and bool(value.strip())
+    is_arguments = isinstance(value, list) and bool(value) and all(isinstance(word, str) for word in value)
     if not is_script and not is_arguments:
-        message = "[run] command must be a shell script (a string) or a command and its arguments (a list of strings)."
+        message = f"{where} must be a shell script (a string) or a command and its arguments (a list of strings)."
         raise SpecError(message)
+    return typing.cast("str | list[str]", value)
+
+
+def _step(*, table: object, index: int, outputs: tuple[str, ...]) -> Step:
+    where = f"[[steps]] {index + 1}"
+    if not isinstance(table, dict):
+        message = "Each step is a [[steps]] table."
+        raise SpecError(message)
+    _check_keys(table=table, where=where, keys=_STEP_KEYS, required={"name", "command"})
+    name = table["name"]
+    if not isinstance(name, str) or not NAME_RE.fullmatch(name):
+        message = f"{where} name must match {NAME_RE.pattern}, which {name!r} does not."
+        raise SpecError(message)
+    exit_codes = table.get("exit_codes", [0])
+    if (
+        not isinstance(exit_codes, list)
+        or not exit_codes
+        or not all(isinstance(code, int) and not isinstance(code, bool) and 0 <= code < 256 for code in exit_codes)
+    ):
+        message = f"{where} exit_codes must be a list of exit codes, from 0 to 255."
+        raise SpecError(message)
+    return Step(
+        name=name,
+        command=_command(value=table["command"], where=f"{where} command"),
+        inputs=_capsule_paths(value=table.get("inputs", []), where=f"{where} inputs"),
+        outputs=_capsule_paths(value=table["outputs"], where=f"{where} outputs") if "outputs" in table else outputs,
+        exit_codes=tuple(exit_codes),
+        creates=_capsule_paths(value=table.get("creates", []), where=f"{where} creates"),
+    )
+
+
+def _steps(*, document: dict, table: dict, outputs: tuple[str, ...]) -> tuple[Step, ...]:
+    step_tables = document.get("steps")
+    if ("command" in table) == (step_tables is not None):
+        message = "The specification needs either [run] command or [[steps]] tables, and not both."
+        raise SpecError(message)
+    if step_tables is None:
+        return (
+            Step(
+                name=SINGLE_STEP_NAME,
+                command=_command(value=table["command"], where="[run] command"),
+                outputs=outputs,
+            ),
+        )
+    if not isinstance(step_tables, list) or not step_tables:
+        message = "[[steps]] must hold at least one step."
+        raise SpecError(message)
+    steps = tuple(_step(table=step, index=index, outputs=outputs) for index, step in enumerate(step_tables))
+    names = [step.name for step in steps]
+    if len(set(names)) != len(names):
+        message = "Every [[steps]] table needs a name of its own."
+        raise SpecError(message)
+    if not any(output.split("/", 1)[0] != LOGS for step in steps for output in step.outputs):
+        message = "The steps must write something besides logs, since a capsule without results reads as failed."
+        raise SpecError(message)
+    return steps
+
+
+def _size_limit(value: object, /) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        message = "[run] size_limit must be a number of bytes."
+        raise SpecError(message)
+    return value
+
+
+def _operation(*, document: dict, table: dict) -> Operation:
     code = _strings(value=table.get("code", []), where="[run] code")
     names = [pathlib.PurePosixPath(path).name for path in code]
     if len(set(names)) != len(names) or SPEC_FILE_NAME in names:
@@ -230,13 +378,14 @@ def _operation(table: dict, /) -> Operation:
         message = f"[run] stream must be one of {', '.join(STREAM_MODES)}, not {stream!r}."
         raise SpecError(message)
     return Operation(
-        command=command,
+        steps=_steps(document=document, table=table, outputs=outputs),
         code=code,
         inputs=inputs,
-        outputs=outputs,
         time_limit_minutes=timeout,
         stream=stream,
         fetch=_capsule_paths(value=table.get("fetch", []), where="[run] fetch"),
+        gzip=_capsule_paths(value=table.get("gzip", []), where="[run] gzip"),
+        size_limit_bytes=_size_limit(table.get("size_limit")),
     )
 
 
@@ -348,13 +497,16 @@ def parse_spec(*, text: str, directory: pathlib.Path | None = None) -> Spec:
     sources = _sources(document)
     container = _container(document)
 
-    run_table = _table(document=document, name="run", keys=_RUN_KEYS, required={"command"})
+    # An operation of several steps may leave [run] out, when its steps share nothing.
+    run_table: dict | None = {} if "run" not in document and "steps" in document else None
+    if run_table is None:
+        run_table = _table(document=document, name="run", keys=_RUN_KEYS, required=set())
     return Spec(
         name=name,
         description=str(capsule_table.get("description", "")),
         sources=tuple(sources),
         container=container,
-        operation=_operation(run_table),
+        operation=_operation(document=document, table=run_table),
         directory=directory,
         text=text,
         dataset_description=_dataset_description(document),

@@ -30,4 +30,9 @@ def test_the_dandi_example_puts_the_dandiset_yaml_beside_the_assets() -> None:
     source = spec.sources[0]
 
     assert (source.format_name, [record.path for record in source.files]) == ("dandi", ["dandiset.yaml"])
-    assert spec.inputs == ["code/validate.sh", "sourcedata/000628"]
+    assert spec.inputs == ["code/summarize.py", "sourcedata/000628"]
+    assert [(step.name, step.exit_codes) for step in spec.operation.steps] == [
+        ("validate", (0, 1)),
+        ("summarize", (0,)),
+    ]
+    assert spec.operation.gzip == ("derivatives/validation.jsonl",)
