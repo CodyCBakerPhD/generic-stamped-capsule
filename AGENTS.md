@@ -15,6 +15,9 @@ The two recorded commands, `generic-stamped-capsule mint` and `generic-stamped-c
 `datalad rerun` runs them again as they were written, so their arguments are a public interface.
 Add to them, but do not rename or remove what a record may already hold.
 
+The command line is a click group, `cli`, which consumers attach groups of their own commands to, as entry points of `generic_stamped_capsule.commands`.
+A consumer's capsules run those commands by name, so the group's name, the entry point group and how a consumer's errors are reported are a public interface too.
+
 ## Commits and PRs
 
 - Always run `pre-commit` before committing and pushing changes

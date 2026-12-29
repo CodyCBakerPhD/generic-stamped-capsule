@@ -15,11 +15,13 @@ def _write_manifest(*, path: pathlib.Path, file_server: FileServer) -> pathlib.P
 
 
 def test_the_version_is_printed(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit) as exit_information:
-        generic_stamped_capsule.main(["--version"])
-
-    assert exit_information.value.code == 0
+    assert generic_stamped_capsule.main(["--version"]) == 0
     assert capsys.readouterr().out.strip() == generic_stamped_capsule.framework_version()
+
+
+def test_a_command_that_is_not_one_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    assert generic_stamped_capsule.main(["validate"]) == 2
+    assert "No such command 'validate'" in capsys.readouterr().err
 
 
 def test_the_status_of_a_capsule_is_printed(tmp_path: pathlib.Path, capsys: pytest.CaptureFixture[str]) -> None:

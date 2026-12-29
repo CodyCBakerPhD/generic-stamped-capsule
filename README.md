@@ -316,6 +316,34 @@ A consumer that forms a specification per run writes it with `format_toml`, so t
 
 Options of `apptainer exec` that belong to a machine rather than to an operation go in `GENERIC_STAMPED_CAPSULE_APPTAINER_OPTIONS`, which no run record holds (e.g. `--userns` where Apptainer cannot use its setuid starter).
 
+## Commands of a consumer's own
+
+`generic-stamped-capsule` is a [click](https://click.palletsprojects.com) group, which a consumer adds a group of its own commands to.
+What its capsules run then reads as commands of the framework, whatever kind of capsule they are:
+
+```bash
+generic-stamped-capsule dandi-validations setup --dandiset-id 000006 --dandiset-folder sourcedata/000006
+generic-stamped-capsule dandi-validations validate --dandiset-folder sourcedata/000006
+```
+
+Those two lines are the whole `code/run.sh` of a DANDI Validations capsule.
+`dandi-validations` is a click group of that package, which it registers as an entry point:
+
+```toml
+[project.entry-points."generic_stamped_capsule.commands"]
+dandi-validations = "dandi_validations:commands"
+```
+
+- The entry point's name is the name on the command line, and its value a click command or group.
+  It is loaded only when it is named or listed, wherever the package is installed.
+- A command of the framework keeps its name, whatever a package registers.
+- Commands that cannot be loaded are listed as not available and say why when they are run, without taking the others with them.
+- An error of the framework that such a command raises is said in one line, as the framework's own commands say theirs.
+  For an error of its own, it raises `generic_stamped_capsule.ReportedError`.
+- A program that imports the group attaches one itself, with `generic_stamped_capsule.cli.add_command(...)`.
+
+Such commands are thin: they name what their capsules do in the consumer's own words, and call `open_claim`, `mint_sources` and `run_claimed` for the recorded runs.
+
 ## What each codebase would hand over
 
 | Codebase | Today | With this framework |

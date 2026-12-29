@@ -20,6 +20,8 @@ dependencies = [
     "datalad-fuse[remfile] >= 0.9.0",
     "con-duct >= 0.13",
     "git-annex",
+    # The command line is a click group, which other packages attach their own commands to.
+    "click >= 8.1",
 ]
 
 [project.optional-dependencies]

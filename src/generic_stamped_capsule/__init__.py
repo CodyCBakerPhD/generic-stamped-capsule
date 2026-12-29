@@ -18,6 +18,10 @@ reads back from the capsule.
 
 ``collect`` reads many capsules where they are hosted, one row each, and names every repository or
 capsule it could not read instead of stopping at it.
+
+``cli`` is the ``generic-stamped-capsule`` command line, a click group. A package that forms
+capsules of its own kind adds a group of its commands to it, as an entry point of
+``PLUGIN_ENTRY_POINT_GROUP``, so that what its capsules run reads as commands of the framework.
 """
 
 from ._capsule import (
@@ -33,7 +37,7 @@ from ._capsule import (
     read_dataset_description,
     read_provenance,
 )
-from ._cli import main
+from ._cli import PLUGIN_ENTRY_POINT_GROUP, PluginGroup, ReportedError, cli, main
 from ._collect import (
     SUMMARY_COLUMNS,
     CapsuleLocation,
@@ -105,6 +109,7 @@ __all__ = [
     "CAPSULE_STATUSES",
     "DIGEST_BACKENDS",
     "FORMATS",
+    "PLUGIN_ENTRY_POINT_GROUP",
     "STREAM_MODES",
     "SUMMARY_COLUMNS",
     "TIMEOUT_EXIT_CODE",
@@ -130,9 +135,11 @@ __all__ = [
     "MintError",
     "MintResult",
     "Operation",
+    "PluginGroup",
     "Record",
     "RecordError",
     "RegisteredContainer",
+    "ReportedError",
     "RunResult",
     "RunUsage",
     "SizeLimitError",
@@ -155,6 +162,7 @@ __all__ = [
     "check_records",
     "checkout_branch",
     "claim_run",
+    "cli",
     "collect",
     "commit",
     "complete_run",
