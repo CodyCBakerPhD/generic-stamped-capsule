@@ -1,0 +1,20 @@
+# The SHA-256 of a few files of Dandiset 000006, computed by a stock Alpine image that knows
+# nothing of DataLad, git-annex or DANDI. The whole operation is the one line of [run].
+#
+#   generic-stamped-capsule execute examples/checksums/capsule.toml --capsule /tmp/checksums
+
+[capsule]
+name = "checksums"
+description = "SHA-256 of every file of a source, computed in a stock Alpine image"
+
+[[sources]]
+name = "files"
+manifest = "files.urls.jsonl"
+
+[container]
+name = "alpine"
+# Docker's official Alpine image, as Amazon's public registry mirrors it without a pull limit.
+image = "docker://public.ecr.aws/docker/library/alpine:3.20"
+
+[run]
+command = "cd sourcedata/files && find . -type f | sort | xargs sha256sum > ../../derivatives/sha256sums.txt"

@@ -1,0 +1,9 @@
+# Who holds the copyright of each file of this repository, and under which license it is offered,
+# following the REUSE specification (https://reuse.software). `reuse lint` checks it.
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Cody Baker"
+SPDX-License-Identifier = "MIT"

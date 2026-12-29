@@ -1,0 +1,61 @@
+name: Tests
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  Unit:
+    # Everything that needs neither FUSE nor Apptainer: records, formats, specifications, and
+    # minting sources with git-annex and DataLad, which pip installs.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: python -m pip install ".[test]"
+
+      - name: Test
+        run: python -m pytest -v -m "not container"
+
+  EndToEnd:
+    # Runs real capsules: sources minted from a local web server, mounted with datalad-fuse, and
+    # read by a stock image through Apptainer, the way a consumer's workflow does.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # The action every consumer's workflow starts with, so that it runs here before it runs there.
+      - name: Set up generic-stamped-capsule
+        uses: ./.github/actions/setup
+
+      - name: Install the test extra
+        run: python -m pip install ".[test]"
+
+      - name: Test
+        env:
+          # A missing tool or an image that cannot be pulled fails this job rather than skipping its tests.
+          GENERIC_STAMPED_CAPSULE_TEST_REQUIRE_CONTAINER: "1"
+        run: python -m pytest -v
